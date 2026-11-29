@@ -170,7 +170,7 @@ describe("script execution, shown by the browser", () => {
   });
 
   it("is not shown without the dialog, with another marker, through a pipe, by curl, or by text the page wrote", () => {
-    expect(runCheck(claim, [ex(cmd, report([]))], CTX).why).toContain("no dialog carried it");
+    expect(runCheck(claim, [ex(cmd, report([]))], CTX).why).toContain("no dialog of the target's own page said exactly the marker");
     expect(runCheck(claim, [ex(cmd, report(["alert: something-else"]))], CTX).result).toBe("not-shown");
     expect(runCheck(claim, [ex(`${cmd} | head -20`, report([`alert: ${marker}`]))], CTX).result).toBe("not-shown");
     expect(runCheck(claim, [ex(cmd.replace("bxh-browser", "curl -s"), report([`alert: ${marker}`]))], CTX).result).toBe("not-shown");
@@ -179,5 +179,19 @@ describe("script execution, shown by the browser", () => {
     expect(runCheck(claim, [ex(cmd.replace("app.example.com", "other.example.com"), report([`alert: ${marker}`]))], CTX).result).toBe("not-shown");
     expect(runCheck({ kind: "script-execution", value: "1" }, [ex(cmd, report(["alert: 1"]))], CTX).why).toContain("6 to 64");
     expect(runCheck({ kind: "script-execution", value: "other-marker" }, [ex(cmd, report([`alert: ${marker}`]))], CTX).why).toContain("no page was loaded");
+  });
+
+  it("is not shown by a dialog the page opens on its own around the value (independent review)", () => {
+    // The page's own script says alert('No results for ' + q): input reached a dialog, no script was injected.
+    const plain = `bxh-browser "https://app.example.com/search?q=${marker}" --show console`;
+    expect(runCheck(claim, [ex(plain, report([`alert: No results for ${marker}`]))], CTX).result).toBe("not-shown");
+    expect(runCheck(claim, [ex(plain, report([`alert: ${marker}`]))], CTX).why).toContain("dialog call carrying");       // the URL supplied no call
+    expect(runCheck(claim, [ex(cmd, report([`alert: No results for alert('${marker}')`]))], CTX).result).toBe("not-shown"); // echoed, not run
+    expect(runCheck(claim, [ex(cmd, report([`other-site alert: ${marker}`]))], CTX).result).toBe("not-shown");           // another site's frame
+    expect(runCheck({ kind: "script-execution", value: "search" }, [ex('bxh-browser "https://app.example.com/search?q=1"', report(["confirm: Leave search results?"]))], CTX).result).toBe("not-shown");
+    // A load of another port of the same host is not the target, once the run's port is known.
+    const other = cmd.replace("app.example.com/", "app.example.com:9999/");
+    expect(runCheck(claim, [ex(other, report([`alert: ${marker}`]))], { ...CTX, scopePort: "443" }).result).toBe("not-shown");
+    expect(runCheck(claim, [ex(cmd, report([`alert: ${marker}`]))], { ...CTX, scopePort: "443" }).result).toBe("confirmed");
   });
 });
