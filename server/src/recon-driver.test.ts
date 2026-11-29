@@ -201,6 +201,16 @@ describe("driveRecon — the loop", () => {
   });
 });
 
+describe("the browser in the kickoff", () => {
+  it("is offered with the session's files when the run has them, and only when asked for", () => {
+    const k = buildReconKickoff({ objective: "o", scope: "http://t", env: ENV, browser: true, session: { cookieFile: ".bugxhunter/s/cookies.txt", headerFile: ".bugxhunter/s/headers.txt", capturedAt: 0 } });
+    expect(k).toContain('bxh-browser "<url>" --show requests,forms,console');
+    expect(k).toContain("--cookies .bugxhunter/s/cookies.txt --headers .bugxhunter/s/headers.txt");
+    expect(buildReconKickoff({ objective: "o", scope: "http://t", env: ENV, browser: true })).not.toContain("--cookies");
+    expect(buildReconKickoff({ objective: "o", scope: "http://t", env: ENV })).not.toContain("bxh-browser");
+  });
+});
+
 describe("a run's write allowlist in the kickoff", () => {
   it("lists the rules, and is absent when there are none", () => {
     const writes = [{ method: "POST", path: "/carts/check_domain", prefix: false }, { method: "PUT", path: "/api/profile/", prefix: true }];

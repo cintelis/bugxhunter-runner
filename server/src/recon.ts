@@ -547,6 +547,7 @@ function stageAllow(argv: string[], isFirst: boolean, ctx: GateContext): "allow"
   if (bin === "curl") return isFirst ? curlAllow(args, ctx) : "ask"; // a fetch is a source, never downstream
   if (bin === "nmap") return isFirst ? nmapAllow(args, ctx) : "ask";
   if (Object.hasOwn(SCANNERS, bin)) return isFirst ? scannerAllow(SCANNERS[bin], args, ctx) : "ask";
+  if (bin === BROWSER) return isFirst ? browserAllow(args, ctx) : "ask";
   // Filters auto-allow downstream of a source (reading piped stdin). As a first stage a
   // filter reads a file, and the one file that is allowed is a saved tool output.
   if (Object.hasOwn(FILTERS, bin)) return isFirst ? savedOutputAllow(bin, args) : filterAllow(bin, args);
@@ -736,6 +737,53 @@ function nmapAllow(args: string[], ctx: GateContext): "allow" | "ask" {
     target = true;
   }
   return target ? "allow" : "ask";
+}
+
+/* ─────────────── the browser ─────────────── */
+
+/**
+ * docker/bxh-browser.mjs, built into the agent image: one page of the target in a headless
+ * browser. What makes it safe to allow is in the tool, not here: it sends only GET and HEAD,
+ * keeps the top frame on the origin of the URL it was given, and types and clicks nothing.
+ * The gate's part is that the URL is the in-scope origin, that the only files named are the
+ * run's session files (one account at a time), and that no flag is unknown.
+ */
+export const BROWSER = "bxh-browser";
+const BROWSER_SHOW = ["requests", "forms", "links", "text", "console"];
+/** The browser is offered to a run unless RECON_BROWSER turns it off. */
+export function browserEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !/^(off|0|false|no)$/i.test((env.RECON_BROWSER ?? "").trim());
+}
+
+function browserAllow(args: string[], ctx: GateContext): "allow" | "ask" {
+  if (!ctx.scopeHost) return "ask";
+  const seen = new Set<string>();
+  let url = false, account: "a" | "b" | undefined;
+  const as = (who: "a" | "b") => { if (account && account !== who) return false; account = who; return true; };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--cookies" || a === "--headers" || a === "--wait" || a === "--show") {
+      const v = args[++i];
+      if (v === undefined || seen.has(a)) return "ask";
+      seen.add(a);
+      if (a === "--cookies") {
+        if (ctx.cookieFile && v === ctx.cookieFile) { if (!as("a")) return "ask"; }
+        else if (ctx.cookieFileB && v === ctx.cookieFileB) { if (!as("b")) return "ask"; }
+        else return "ask";
+      } else if (a === "--headers") {
+        if (ctx.headerFile && v === ctx.headerFile) { if (!as("a")) return "ask"; }
+        else if (ctx.headerFileB && v === ctx.headerFileB) { if (!as("b")) return "ask"; }
+        else return "ask";
+      } else if (a === "--wait") { if (!/^(?:[1-9]|1[0-5])$/.test(v)) return "ask"; }
+      else if (!v.split(",").every((x) => BROWSER_SHOW.includes(x))) return "ask";
+      continue;
+    }
+    if (a.startsWith("-")) return "ask";
+    // The same URL rules as a curl read: the in-scope origin, nothing a parser could read two ways.
+    if (url || !okUrl(a, ctx) || /[{}[\]\\@]/.test(a) || METHOD_OVERRIDE.test(a)) return "ask";
+    url = true;
+  }
+  return url ? "allow" : "ask";
 }
 
 /* ─────────────── scanners: nuclei, httpx, katana ─────────────── */

@@ -350,6 +350,8 @@ export interface ReconStart {
   scan?: boolean;
   /** The run's write allowlist. */
   writes?: readonly WriteRule[];
+  /** Tell the executor about the headless browser. */
+  browser?: boolean;
   /** Keeps the finished run for later ones, and says whether it could. */
   remember?: (state: ReconState) => ReconState["kept"];
 }
@@ -457,7 +459,7 @@ export async function startRecon(o: ReconStart): Promise<ReconState> {
   };
   // A path recorded during the main loop: shown at once, and the run stays in its main phase.
   const onChains = (chains: readonly ReconChain[]) => { state.chains = [...chains]; };
-  void driveRecon({ objective, scope, env: o.env, runner: seam, harness, rateLimited: () => runner.rateLimited(), onChainPass, onChains, prior: o.prior, session: o.session, retest: o.retest, onRetest, onLeads, onKnown, lookupVulns: o.retest?.length ? undefined : o.lookupVulns, scan: o.retest?.length ? false : o.scan, writes: o.writes })
+  void driveRecon({ objective, scope, env: o.env, runner: seam, harness, rateLimited: () => runner.rateLimited(), onChainPass, onChains, prior: o.prior, session: o.session, retest: o.retest, onRetest, onLeads, onKnown, lookupVulns: o.retest?.length ? undefined : o.lookupVulns, scan: o.retest?.length ? false : o.scan, writes: o.writes, browser: o.browser })
     .then((result) => {
       snapshot(run); // last live numbers before the status flips
       state.status = "finished";

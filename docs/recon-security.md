@@ -67,6 +67,17 @@ them under bash or sh; the cmd.exe cases above are what it found. The allowlist:
   and a rule says nothing about the body, so what a listed write changes is the person's
   judgement when they list it; the executor's instructions (one write per hypothesis,
   harmless values, never delete) are a prompt, not a control;
+- **`bxh-browser`** as a first stage: one URL that passes the same test as a `curl` read (the
+  in-scope origin with its port and scheme, no userinfo, nothing a parser could read two
+  ways), `--cookies` and `--headers` only on the run's session files and one account at a
+  time, `--wait` up to 15 seconds, `--show` from a fixed list, any other flag asks. The rest
+  of the promise is the tool's (docker/bxh-browser.mjs, root-owned in the image): it
+  intercepts every request the page makes and lets through only `GET` and `HEAD`, refuses a
+  top-frame navigation off the given URL's origin, adds the session's headers only to
+  requests to that origin, and types and clicks nothing. Limits: subresource reads go to
+  whatever hosts the page names; WebSockets are not intercepted; Chromium runs with
+  `--no-sandbox` inside the agent container, so the container is the only boundary between
+  a hostile page and the agent's files, the session files of the run included;
 - **`nmap`** to the in-scope host without NSE/file-output/aggressive flags;
 - **`nuclei`, `httpx`, `katana`** as a first stage, each in one shape: exactly one target, a plain
   URL of the in-scope origin (scheme, host, optional port, a path of ordinary characters;

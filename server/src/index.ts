@@ -41,7 +41,7 @@ import { VERSION } from "./version.js";
 import { apiLimiter, fileLimiter, staticLimiter } from "./ratelimit.js";
 import { createWorkspace, deleteWorkspace, listFiles, listWorkspaces, saveUpload, WORKSPACES_ROOT } from "./workspaces.js";
 import * as github from "./github.js";
-import { parseReconHarness, parseWriteRules, scanEnabled, setAnthropicAvailable } from "./recon.js";
+import { browserEnabled, parseReconHarness, parseWriteRules, scanEnabled, setAnthropicAvailable } from "./recon.js";
 import {
   EXECUTOR_AGENT, inRunningRecon, parseEnvFidelity, reconState, startRecon, stopRecon, type ReconBackend,
 } from "./recon-run.js";
@@ -868,6 +868,7 @@ async function launchRecon(directory: string, sessionID: string, b: ReconLaunch,
   return startRecon({
     session,
     writes: writes.rules,
+    browser: browserEnabled(),
     sessionID,
     scope,
     objective: String(b.objective ?? ""),

@@ -306,6 +306,8 @@ export interface ReconDriverOptions {
   scan?: boolean;
   /** The run's write allowlist: requests that change state which the gate answers without a person. */
   writes?: readonly WriteRule[];
+  /** Tell the executor about the headless browser (bxh-browser in the agent image). */
+  browser?: boolean;
   /** Called after each lookup. */
   onKnown?: (run: Pick<ReconRun, "components" | "known" | "unchecked">) => void;
 }
@@ -435,8 +437,20 @@ export function buildScanRule(scope: string): string {
   ].join("\n");
 }
 
+/**
+ * The browser, for what curl cannot see. Said in the kickoff when the browser is on; an agent
+ * image without it answers "command not found" and the executor carries on with curl.
+ */
+export function buildBrowserRule(session?: Pick<ReconSessionUse, "cookieFile" | "headerFile">): string {
+  const as = [session?.cookieFile ? `--cookies ${session.cookieFile}` : "", session?.headerFile ? `--headers ${session.headerFile}` : ""].filter(Boolean).join(" ");
+  return [
+    `BROWSER: curl shows what the server sends, not what a browser does with it. When a page builds itself with JavaScript, or you need to know whether markup you injected runs, load the page in a real browser: bxh-browser "<url>" --show requests,forms,console. It runs at once for a URL of the target. It loads that one page, clicks and types nothing, and sends only GET and HEAD: a POST the page makes on its own is blocked and listed, and so is any attempt by the top frame to leave the target.${as ? ` To load the page as the logged-in account, add \`${as}\`.` : ""}`,
+    "Read its report for: REQUESTS (the API calls the page makes, which are endpoints to test with curl), FORMS (where input goes), BLOCKED (a navigation to another site that a script tried is how a client-side open redirect shows), and DIALOGS. To show that injected script runs, inject a harmless alert that carries a marker of your own (a few random characters) and look for that marker under DIALOGS: a dialog with your marker is proof of execution, and its absence means the input was not run in this page. Use it for a handful of pages that need it, not as a crawler. If the command is not found, this agent image has no browser: carry on with curl.",
+  ].join("\n");
+}
+
 /** Build the executor's seed prompt: scope fence + env-fidelity gate + objective. */
-export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "scope" | "env" | "prior" | "session" | "lookupVulns" | "scan" | "writes">): string {
+export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "scope" | "env" | "prior" | "session" | "lookupVulns" | "scan" | "writes" | "browser">): string {
   const { objective, scope, env, prior, session } = opts;
   const nonProd = env.nonProdSettings?.length ? ` Known non-production settings: ${env.nonProdSettings.join(", ")}.` : "";
   return [
@@ -445,6 +459,7 @@ export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "
     `OBJECTIVE: ${objective}`,
     ...(opts.lookupVulns ? [COMPONENT_RULE] : []),
     ...(opts.scan && buildScanRule(scope) ? [buildScanRule(scope)] : []),
+    ...(opts.browser ? [buildBrowserRule(session)] : []),
     LEAD_RULE,
     ...(session && (session.cookieFile || session.headerFile) ? [buildSessionBlock(session)] : []),
     ...(opts.writes?.length ? [buildWritesBlock(opts.writes)] : []),
