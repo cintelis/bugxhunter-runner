@@ -32,7 +32,7 @@ export function proofBadge(proof: "quoted" | "unmatched" | "unquoted" | undefine
 }
 
 const CHECK_NAMES: Record<string, string> = {
-  "open-redirect": "open redirect", "reflected-input": "reflected input", "cors-credentials": "CORS with credentials",
+  "open-redirect": "open redirect", "reflected-input": "reflected input", "script-execution": "script ran in a browser", "cors-credentials": "CORS with credentials",
   "missing-header": "missing header", "cookie-flag": "cookie flag", "cross-account": "cross-account access",
 };
 

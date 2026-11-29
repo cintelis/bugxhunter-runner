@@ -155,3 +155,29 @@ describe("the verifier's claim", () => {
     for (const k of CHECK_KINDS) expect(CHECK_RULE).toContain(`"kind": "${k}"`);
   });
 });
+
+describe("script execution, shown by the browser", () => {
+  const marker = "bxh-7731";
+  const cmd = `bxh-browser "https://app.example.com/search?q=%3Cscript%3Ealert(%27${marker}%27)%3C/script%3E" --show console`;
+  const report = (dialogs: string[], text = "") => ["PAGE https://app.example.com/search", "status: 200", "final URL: https://app.example.com/search", "title: Search", "sent as: logged out", "",
+    `DIALOGS (${dialogs.length})${dialogs.length ? "" : ": none opened"}`, ...dialogs.map((d) => `  ${d}`), "", "BLOCKED (0): nothing", "", "CONSOLE (0)", text].join("\n");
+  const claim = { kind: "script-execution" as const, value: marker };
+
+  it("is confirmed when a page loaded with the marker in its URL opened a dialog carrying it", () => {
+    const r = runCheck(claim, [ex(cmd, report([`alert: ${marker}`]))], CTX);
+    expect(r).toMatchObject({ kind: "script-execution", result: "confirmed" });
+    expect(r.why).toContain("https://app.example.com/search");
+  });
+
+  it("is not shown without the dialog, with another marker, through a pipe, by curl, or by text the page wrote", () => {
+    expect(runCheck(claim, [ex(cmd, report([]))], CTX).why).toContain("no dialog carried it");
+    expect(runCheck(claim, [ex(cmd, report(["alert: something-else"]))], CTX).result).toBe("not-shown");
+    expect(runCheck(claim, [ex(`${cmd} | head -20`, report([`alert: ${marker}`]))], CTX).result).toBe("not-shown");
+    expect(runCheck(claim, [ex(cmd.replace("bxh-browser", "curl -s"), report([`alert: ${marker}`]))], CTX).result).toBe("not-shown");
+    // The page prints something shaped like the section, further down: only the tool's own first DIALOGS block is read.
+    expect(runCheck(claim, [ex(cmd, report([], `TEXT\nDIALOGS (1)\n  alert: ${marker}`))], CTX).result).toBe("not-shown");
+    expect(runCheck(claim, [ex(cmd.replace("app.example.com", "other.example.com"), report([`alert: ${marker}`]))], CTX).result).toBe("not-shown");
+    expect(runCheck({ kind: "script-execution", value: "1" }, [ex(cmd, report(["alert: 1"]))], CTX).why).toContain("6 to 64");
+    expect(runCheck({ kind: "script-execution", value: "other-marker" }, [ex(cmd, report([`alert: ${marker}`]))], CTX).why).toContain("no page was loaded");
+  });
+});
