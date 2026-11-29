@@ -142,7 +142,7 @@ docker compose up -d --build          # build locally, or `docker compose pull &
 The images are multi-arch (linux/amd64 and linux/arm64, so Apple Silicon and Graviton run them
 natively) with zstd-compressed layers (Docker 23+). The agent image comes in two flavours: the
 default carries the scan toolchain (nuclei, nmap, httpx, katana, ffuf, gitleaks, testssl and
-wordlists) plus the Rust and Go toolchains, about 750 MB to download; **`-slim`** leaves all of that out for code review only, about a third of
+wordlists) and a headless browser; **`-slim`** leaves all of it out for code review only, about a third of
 the size (`npx bugxhunter docker --slim`, or `BXH_AGENT_FLAVOR=-slim` in `.env`). Open
 **http://localhost:8790** and set up the [vault](#key-vault) in the sidebar: it seals your SCX
 key and turns on passkey sign-in. (`setup.ps1 -CopyScxKey` copies
@@ -410,9 +410,13 @@ labs, CTFs). Build with `--build-arg SECTOOLS=0` to leave them out.
   `--build-arg CTFTOOLS=0` leaves them out; `CTFTOOLS=1` adds them to a slim build. gef, RsaCtfTool,
   Volatility 3, radare2 and rockyou install on demand into `/workspace/.tools` (recipes in
   `docker/agent-AGENTS.md`), and the agent's instructions carry a first-look playbook per category.
-- **Rust and Go:** `cargo` (with `clippy`, `rustfmt` and `cargo audit` for RustSec advisories) and
-  `go` (with `govulncheck`), to build, test and audit Rust and Go repositories. `--build-arg RUST=0`
-  or `GO=0` leaves one out; `RUST=1` / `GO=1` adds it to a slim build.
+- **Rust and Go, when you build them in:** `cargo` (with `clippy`, `rustfmt` and `cargo audit` for
+  RustSec advisories) and `go` (with `govulncheck`), to build, test and audit Rust and Go
+  repositories. They are no longer in the published images: together about 900 MB, the largest
+  part of the old image, and only such an audit uses them. From a checkout,
+  `docker compose build --build-arg RUST=1 --build-arg GO=1 agent` builds an agent image with
+  both (either argument alone works), and `docker compose up -d` then runs it. An upgrade
+  through `npx bugxhunter docker` pulls the published image again, so rebuild after it.
 - **Raw-socket:** `nmap`, `ping`, `traceroute`, `dig`/`host` (incl. zone transfer).
 - **Not included — LLM red-teaming:** `promptfoo` (~1.4 GB installed) and `garak` (~2 GB with
   CPU-only PyTorch, 5 GB+ if pip is left to pull the CUDA build) would more than double the image,

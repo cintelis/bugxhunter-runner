@@ -99,9 +99,11 @@ RUN if [ "${CTFTOOLS:-$SECTOOLS}" = "1" ]; then set -eux; \
     fi
 
 # ── Language toolchains: Rust and Go ──
-# So the agent can build, test and audit Rust and Go repositories. Each follows
-# SECTOOLS unless set: in the full image, not in `-slim`. --build-arg RUST=1 /
-# GO=1 adds one to a slim build; RUST=0 / GO=0 leaves it out of a full one.
+# So the agent can build, test and audit Rust and Go repositories. Both are
+# opt-in: together they are about 900 MB (Rust 640, Go 270), the largest part
+# of what the image used to carry, and only an audit of such a repository uses
+# them. --build-arg RUST=1 / GO=1 adds one to any build. There is no published
+# flavour with them: each flavour is two more builds to keep working per release.
 # gcc and libc6-dev are cargo's linker and Go's cgo; pkg-config and libssl-dev
 # cover the common openssl-sys crate. Both are owned by node, so the agent can
 # fetch crates and modules, add targets and install tools at run time.
@@ -115,13 +117,13 @@ ARG GO_SHA256_ARM64=a06e99309dbcbdca1a8ccd2282c3ee146e55930886e26b4f119326958716
 ARG GOVULNCHECK_VERSION=1.9.0
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo GOPATH=/home/node/go \
     PATH=/usr/local/cargo/bin:/usr/local/go/bin:/home/node/go/bin:$PATH
-RUN if [ "${RUST:-$SECTOOLS}" = "1" ] || [ "${GO:-$SECTOOLS}" = "1" ]; then \
+RUN if [ "${RUST:-0}" = "1" ] || [ "${GO:-0}" = "1" ]; then \
       apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev pkg-config libssl-dev \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 # Go: the official release archive, checked against its published SHA-256,
 # plus govulncheck (Go's own vulnerability scanner).
-RUN if [ "${GO:-$SECTOOLS}" = "1" ]; then set -eux; \
+RUN if [ "${GO:-0}" = "1" ]; then set -eux; \
       ARCH=$(dpkg --print-architecture); \
       case "$ARCH" in amd64) SUM=$GO_SHA256_AMD64;; arm64) SUM=$GO_SHA256_ARM64;; esac; \
       curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz" -o /tmp/go.tgz; \
@@ -135,7 +137,7 @@ RUN if [ "${GO:-$SECTOOLS}" = "1" ]; then set -eux; \
     fi
 # Rust: rustup with the minimal profile, plus clippy, rustfmt and cargo-audit
 # (checks Cargo.lock against the RustSec advisory database).
-RUN if [ "${RUST:-$SECTOOLS}" = "1" ]; then set -eux; \
+RUN if [ "${RUST:-0}" = "1" ]; then set -eux; \
       curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal \
         --default-toolchain "$RUST_VERSION" --component clippy,rustfmt; \
       # cargo-audit's glibc builds need a newer glibc than Debian 12 has, so amd64
