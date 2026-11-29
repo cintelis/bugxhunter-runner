@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
-  reconGateDecision, extractReconCommand, ReconRun, buildReconKickoff, driveRecon,
+  reconGateDecision, extractReconCommand, ReconRun, buildReconKickoff, driveRecon, scanTarget,
   type ReconTurnResult, type ReconSessionRunner, type ReconPermission,
 } from "./recon-driver.js";
-import { modelFor, type ReconFinding, type EnvFidelity } from "./recon.js";
+import { modelFor, classifyCommand, originOf, type ReconFinding, type EnvFidelity } from "./recon.js";
 
 const ENV: EnvFidelity = { kind: "local", divergences: "runs without QUANTUM_SHARED", nonProdSettings: ["QUANTUM_SHARED"] };
 const finding = (over: Partial<ReconFinding> = {}): ReconFinding =>
@@ -62,6 +62,23 @@ describe("ReconRun — run state", () => {
   it("has no caps when the harness is empty", () => {
     expect(new ReconRun({}).budgetRemaining()).toBeUndefined();
     expect(new ReconRun({}).outOfRounds()).toBe(false);
+  });
+});
+
+describe("the scanner first pass", () => {
+  it("prints commands the gate allows for that scope, and only when asked to", () => {
+    for (const scope of ["http://quantum-local:8765", "https://my.example.com", "my.example.com", "http://plain.example"]) {
+      const k = buildReconKickoff({ objective: "o", scope, env: ENV, scan: true });
+      const cmds = k.split("\n").map((l) => /^\d\. [^:]+: ((?:httpx|katana|nuclei) .+)$/.exec(l)?.[1]).filter((c): c is string => Boolean(c));
+      expect(cmds.map((c) => c.split(" ")[0])).toEqual(["httpx", "katana", "nuclei"]);
+      const { host, port } = originOf(scope);
+      for (const c of cmds) expect(classifyCommand(c, { scopeHost: host, scopePort: port })).toBe("allow");
+    }
+    expect(scanTarget("my.example.com")).toBe("http://my.example.com/"); // a scope without a scheme is read as port 80, by the gate too
+    expect(scanTarget("https://my.example.com")).toBe("https://my.example.com/");
+    expect(scanTarget("http://quantum-local:8765/app")).toBe("http://quantum-local:8765/");
+    expect(buildReconKickoff({ objective: "o", scope: "http://t", env: ENV })).not.toContain("FIRST PASS");
+    expect(buildReconKickoff({ objective: "o", scope: "http://t", env: ENV, scan: false })).not.toContain("nuclei");
   });
 });
 

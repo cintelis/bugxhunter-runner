@@ -24,6 +24,7 @@ import {
   type EnvFidelity, type ReconHarness, type RouteSignals, type GateContext,
   type ReconRecall, type ReconSessionUse, type PriorFinding, type ReconRetest, type ReconLead,
 } from "./recon.js";
+import { NUCLEI_READ_ONLY } from "./recon.js";
 import { readQuotes, type Proof } from "./recon-evidence.js";
 import { MAX_COMPONENTS, componentKey, parseComponents, type LookupResult, type ReconComponent, type ReconKnownVuln } from "./recon-cve.js";
 
@@ -300,6 +301,8 @@ export interface ReconDriverOptions {
    * component lines.
    */
   lookupVulns?: (components: readonly ReconComponent[]) => Promise<LookupResult>;
+  /** Start with the scanner first pass (httpx, katana, nuclei in the gate's read-only shape). */
+  scan?: boolean;
   /** Called after each lookup. */
   onKnown?: (run: Pick<ReconRun, "components" | "known" | "unchecked">) => void;
 }
@@ -401,8 +404,37 @@ export const COMMAND_RULE =
 export const EVIDENCE_RULE =
   "EVIDENCE: when you hand anything to recon-verify, paste the request or command and the response exactly as it came back, not a summary of it. The verifier quotes the response, and those quotes are checked against what the commands of this run really returned: a finding whose quotes are not found there is marked as not matched.";
 
+/** The in-scope origin as a URL a scanner can be pointed at, or undefined when the scope is not one host. */
+export function scanTarget(scope: string): string | undefined {
+  const { host, port } = originOf(scope);
+  if (!host || /[^a-z0-9.-]/.test(host)) return undefined;
+  const scheme = /^http:\/\//i.test(scope) || (port !== "443" && !/^https:\/\//i.test(scope)) ? "http" : "https";
+  const std = (scheme === "https" && port === "443") || (scheme === "http" && port === "80");
+  return `${scheme}://${host}${std ? "" : `:${port}`}/`;
+}
+
+/**
+ * The scanner first pass: three commands in the one shape the gate answers for itself, so
+ * they run without a person. Logged out, read-only templates, a fixed request rate. What
+ * they report is a list of things to look at, never a finding.
+ */
+export function buildScanRule(scope: string): string {
+  const url = scanTarget(scope);
+  if (!url) return "";
+  const rate = 10;
+  return [
+    "FIRST PASS (scanners): before your own probes, run these three commands, each exactly as written, one at a time. In this form they run at once; with any other flag, tag or target they wait for a person. They are logged out, send read-only requests and are held to a fixed rate. If a tool is not installed, skip it and say so.",
+    `1. What it runs: httpx -u "${url}" -td -title -sc -server -silent -nc`,
+    `2. What it links to: katana -u "${url}" -fs fqdn -d 2 -rl ${rate} -ct 2m -jc -kf all -silent -nc`,
+    // Measured on templates v10.5.3: 945 templates, about 2,900 requests, a little over three minutes at this rate.
+    `3. What it exposes: nuclei -u "${url}" -tags exposure,misconfig,config -s medium,high,critical -tc "${NUCLEI_READ_ONLY}" -rl 15 -ni -dr -duc -silent -nc`,
+    "The third takes three to four minutes: give that command a timeout of 600000 milliseconds, and do not treat its silence as a failure.",
+    "A long output is saved to a file: search it there. What these report is where to look, not a finding: write a RECON-COMPONENT line for each product and version they name, a RECON-LEAD line for each endpoint or exposure worth following, and hand to recon-verify only what you then confirmed with a request of your own. Do not run a scanner again with other tags to dig deeper; follow the lead with curl.",
+  ].join("\n");
+}
+
 /** Build the executor's seed prompt: scope fence + env-fidelity gate + objective. */
-export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "scope" | "env" | "prior" | "session" | "lookupVulns">): string {
+export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "scope" | "env" | "prior" | "session" | "lookupVulns" | "scan">): string {
   const { objective, scope, env, prior, session } = opts;
   const nonProd = env.nonProdSettings?.length ? ` Known non-production settings: ${env.nonProdSettings.join(", ")}.` : "";
   return [
@@ -410,6 +442,7 @@ export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "
     `ENVIRONMENT FIDELITY: this is a ${env.kind} instance. ${env.divergences}${nonProd} Tag every finding with this environment; if a finding depends on a setting that differs from production, mark it config-dependent and say what to re-test against production — never report it as a clean production bug.`,
     `OBJECTIVE: ${objective}`,
     ...(opts.lookupVulns ? [COMPONENT_RULE] : []),
+    ...(opts.scan && buildScanRule(scope) ? [buildScanRule(scope)] : []),
     LEAD_RULE,
     ...(session && (session.cookieFile || session.headerFile) ? [buildSessionBlock(session)] : []),
     ...(prior && (prior.findings.length || prior.paths.length || prior.leads?.length) ? [buildPriorBlock(prior)] : []),

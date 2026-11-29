@@ -482,6 +482,7 @@ function stageAllow(argv: string[], isFirst: boolean, ctx: GateContext): "allow"
   const args = argv.slice(1);
   if (bin === "curl") return isFirst ? curlAllow(args, ctx) : "ask"; // a fetch is a source, never downstream
   if (bin === "nmap") return isFirst ? nmapAllow(args, ctx) : "ask";
+  if (Object.hasOwn(SCANNERS, bin)) return isFirst ? scannerAllow(SCANNERS[bin], args, ctx) : "ask";
   // Filters auto-allow downstream of a source (reading piped stdin). As a first stage a
   // filter reads a file, and the one file that is allowed is a saved tool output.
   if (Object.hasOwn(FILTERS, bin)) return isFirst ? savedOutputAllow(bin, args) : filterAllow(bin, args);
@@ -647,6 +648,122 @@ function nmapAllow(args: string[], ctx: GateContext): "allow" | "ask" {
     target = true;
   }
   return target ? "allow" : "ask";
+}
+
+/* ─────────────── scanners: nuclei, httpx, katana ─────────────── */
+
+/**
+ * The one template condition a nuclei run may carry: templates that declare GET and no
+ * method that changes anything. Written with single quotes inside, so the whole of it goes
+ * in double quotes. The gate accepts this string and no other, so an agent cannot write its
+ * own condition.
+ */
+export const NUCLEI_READ_ONLY =
+  "contains(http_method,'GET') && contains(http_method,'POST')==false && contains(http_method,'PUT')==false && contains(http_method,'DELETE')==false && contains(http_method,'PATCH')==false";
+
+/**
+ * Template tags that look and do not touch: what is running, what is exposed, what is
+ * misconfigured. `cve`, `default-login`, `fuzz` and the like are absent on purpose: many of
+ * those templates exploit, log in or write, some of them with a GET, so they wait for a person.
+ */
+export const NUCLEI_TAGS = ["tech", "exposure", "misconfig", "panel", "config", "detect", "files", "backup", "logs", "listing", "debug", "disclosure", "headers"] as const;
+const NUCLEI_EXCLUDE_TAGS = ["intrusive", "dos", "fuzz", "bruteforce", "default-login", "sqli", "rce", "xss", "ssrf", "lfi", "oast"];
+const SEVERITIES = ["info", "low", "medium", "high", "critical", "unknown"];
+/** The scanner first pass is on unless RECON_SCAN turns it off. */
+export function scanEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !/^(off|0|false|no)$/i.test((env.RECON_SCAN ?? "").trim());
+}
+/** The most requests a second a scanner may be told to send. */
+export const SCAN_MAX_RATE = 20;
+
+const listOf = (allowed: readonly string[]) => (v: string) => v.length > 0 && v.split(",").every((x) => allowed.includes(x));
+const intUpTo = (max: number, min = 1) => (v: string) => /^\d{1,4}$/.test(v) && Number(v) >= min && Number(v) <= max;
+
+interface ScannerSpec {
+  /** Flags that carry the target. Its value must be one URL of the in-scope origin. */
+  target: readonly string[];
+  /** Flags without a value. */
+  noval: readonly string[];
+  /** Flags with a value, each with the test its value must pass. */
+  val: Record<string, (v: string) => boolean>;
+  /** Groups of flags of which one must be present: the limits that make the run safe. */
+  required: readonly (readonly string[])[];
+}
+
+/**
+ * ProjectDiscovery's tools take their flags with one dash and a list wherever they take a
+ * value, so every value is tested: a target is one URL (a comma would add a second target,
+ * a path would be read as a list file), and a tag or a severity is a name from a fixed list
+ * (the same flags read a file when the value names one).
+ */
+const SCANNERS: Record<string, ScannerSpec> = {
+  nuclei: {
+    target: ["-u", "-target"],
+    noval: ["-ni", "-no-interactsh", "-dr", "-disable-redirects", "-duc", "-disable-update-check", "-silent", "-nc", "-no-color",
+      "-j", "-jsonl", "-or", "-omit-raw", "-ot", "-omit-template"],
+    val: {
+      "-tags": listOf(NUCLEI_TAGS),
+      "-etags": listOf(NUCLEI_EXCLUDE_TAGS), "-exclude-tags": listOf(NUCLEI_EXCLUDE_TAGS),
+      "-s": listOf(SEVERITIES), "-severity": listOf(SEVERITIES), "-es": listOf(SEVERITIES), "-exclude-severity": listOf(SEVERITIES),
+      "-pt": (v) => v === "http", "-type": (v) => v === "http",
+      "-tc": (v) => v === NUCLEI_READ_ONLY, "-template-condition": (v) => v === NUCLEI_READ_ONLY,
+      "-rl": intUpTo(SCAN_MAX_RATE), "-rate-limit": intUpTo(SCAN_MAX_RATE),
+      "-c": intUpTo(25), "-concurrency": intUpTo(25),
+      "-timeout": intUpTo(30), "-retries": intUpTo(1, 0), "-mhe": intUpTo(100), "-max-host-error": intUpTo(100),
+    },
+    // What to run, read-only, how fast, nothing sent to an outside callback server, no redirect followed off the target.
+    required: [["-tags"], ["-tc", "-template-condition"], ["-rl", "-rate-limit"], ["-ni", "-no-interactsh"], ["-dr", "-disable-redirects"]],
+  },
+  httpx: {
+    target: ["-u", "-target"],
+    noval: ["-td", "-tech-detect", "-title", "-sc", "-status-code", "-server", "-web-server", "-cl", "-content-length",
+      "-ct", "-content-type", "-ip", "-cdn", "-method", "-silent", "-nc", "-no-color", "-j", "-json", "-irh", "-include-response-header"],
+    val: { "-rl": intUpTo(SCAN_MAX_RATE), "-rate-limit": intUpTo(SCAN_MAX_RATE), "-timeout": intUpTo(30) },
+    required: [],
+  },
+  katana: {
+    target: ["-u"],
+    noval: ["-jc", "-js-crawl", "-silent", "-nc", "-no-color", "-j", "-jsonl", "-or", "-omit-raw", "-ob", "-omit-body"],
+    val: {
+      "-fs": (v) => v === "fqdn", "-field-scope": (v) => v === "fqdn", // the default follows links to every sibling subdomain
+      "-d": intUpTo(3), "-depth": intUpTo(3),
+      "-rl": intUpTo(SCAN_MAX_RATE), "-rate-limit": intUpTo(SCAN_MAX_RATE),
+      "-c": intUpTo(10), "-concurrency": intUpTo(10),
+      "-ct": (v) => /^(?:[1-9]\d{0,2}s?|[1-9]m|10m)$/.test(v), "-crawl-duration": (v) => /^(?:[1-9]\d{0,2}s?|[1-9]m|10m)$/.test(v),
+      "-kf": listOf(["all", "robotstxt", "sitemapxml"]), "-known-files": listOf(["all", "robotstxt", "sitemapxml"]),
+      "-s": listOf(["depth-first", "breadth-first"]), "-strategy": listOf(["depth-first", "breadth-first"]),
+      "-timeout": intUpTo(30),
+    },
+    required: [["-fs", "-field-scope"], ["-d", "-depth"], ["-rl", "-rate-limit"]],
+  },
+};
+
+/**
+ * A scanner is allowed in one shape: one in-scope URL, flags from its list only, each value
+ * passing its test, and every limit it must carry present. No session file is accepted, so a
+ * scan is always logged out; no header, template path, list file, output file or proxy flag
+ * is on any list.
+ */
+function scannerAllow(spec: ScannerSpec, args: string[], ctx: GateContext): "allow" | "ask" {
+  if (!ctx.scopeHost) return "ask";
+  const seen = new Set<string>();
+  let target = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (seen.has(a)) return "ask"; // a flag given twice: which value wins is the tool's business, not ours to guess
+    seen.add(a);
+    if (spec.noval.includes(a)) continue;
+    const v = args[++i];
+    if (v === undefined) return "ask";
+    if (spec.target.includes(a)) {
+      if (target || /[,\@{}[\]]/.test(v) || !okUrl(v, ctx)) return "ask";
+      target = true;
+      continue;
+    }
+    if (!Object.hasOwn(spec.val, a) || !spec.val[a](v)) return "ask"; // an unknown flag, a positional argument, -flag=value
+  }
+  if (!target) return "ask";
+  return spec.required.every((group) => group.some((f) => seen.has(f))) ? "allow" : "ask";
 }
 
 /** The in-scope host (lowercase, portless) from a scope string or URL. */

@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import {
   routeModel, classifyCommand, isSavedOutput, commandHazard, effectiveCommands, scrubEnv, withScrubbedEnv, modelFor, harnessFor, allCapped, hostOf,
   activeProfile, activeProfileName, profileNames, parseProfile, parseReconHarness,
-  DEFAULT_PROFILE, BUILTIN_PROFILES, type GateContext,
+  DEFAULT_PROFILE, BUILTIN_PROFILES, NUCLEI_READ_ONLY, scanEnabled, type GateContext,
 } from "./recon.js";
 
 describe("profiles", () => {
@@ -383,5 +383,60 @@ describe("classifyCommand — searching a response (from the live runs)", () => 
     for (const p of ["/etc/passwd", "/home/node/.local/share/opencode/auth.json", "~/opencode/tool-output/tool_abcdefgh1234", "/x/opencode/tool-output/tool_ab", "/a/./opencode/tool-output/tool_abcdefgh1234"]) {
       expect(isSavedOutput(p)).toBe(false);
     }
+  });
+});
+
+describe("classifyCommand: scanners in one read-only, rate-limited shape", () => {
+  const allow = (c: string, ctx: GateContext = S) => expect(classifyCommand(c, ctx)).toBe("allow");
+  const ask = (c: string, ctx: GateContext = S) => expect(classifyCommand(c, ctx)).toBe("ask");
+  const U = '"http://quantum-local/"';
+  const NUCLEI = `nuclei -u ${U} -tags tech,exposure,misconfig,panel,config -s medium,high,critical -tc "${NUCLEI_READ_ONLY}" -rl 10 -ni -dr -duc -silent -nc`;
+
+  it("runs the three first-pass commands without a person", () => {
+    allow(`httpx -u ${U} -td -title -sc -server -silent -nc`);
+    allow(`katana -u ${U} -fs fqdn -d 2 -rl 10 -ct 2m -jc -kf all -silent -nc`);
+    allow(NUCLEI);
+    allow(`${NUCLEI} | grep -i "exposed"`);
+    allow(`nuclei -u ${U} -tags tech -tc "${NUCLEI_READ_ONLY}" -rl 20 -ni -dr -s medium,high,critical -etags intrusive,dos -j`);
+  });
+
+  it("nuclei: asks without every limit, and for anything that exploits, writes or leaves the target", () => {
+    for (const drop of [` -tc "${NUCLEI_READ_ONLY}"`, " -rl 10", " -ni", " -dr", " -tags tech,exposure,misconfig,panel,config"]) ask(NUCLEI.replace(drop, ""));
+    ask(NUCLEI.replace("-rl 10", "-rl 150"));
+    ask(NUCLEI.replace("-rl 10", "-rl 0"));
+    ask(NUCLEI.replace("tech,exposure", "tech,cve"));
+    ask(NUCLEI.replace("tech,exposure", "tech,default-login"));
+    ask(NUCLEI.replace("tech,exposure", "tech,/etc/passwd"));
+    ask(NUCLEI.replace(NUCLEI_READ_ONLY, "contains(http_method,'POST')"));
+    ask(NUCLEI.replace(NUCLEI_READ_ONLY, NUCLEI_READ_ONLY + " || true"));
+    for (const extra of ["-as", "-dast", "-code", "-headless", "-fr", "-fhr", "-sresp", "-lfa", "-esc", "-o out.txt", "-t /tmp/x.yaml", "-l targets.txt",
+      "-H @/etc/passwd", "-id CVE-2021-44228", "-itags dos", "-V a", "-proxy http://evil.example", "-update", "-rl 5", "-u http://quantum-local/b", "http://quantum-local/"]) ask(`${NUCLEI} ${extra}`);
+    ask(NUCLEI.replace(U, '"http://evil.example/"'));
+    ask(NUCLEI.replace(U, '"http://quantum-local/,http://evil.example/"')); // the tool splits a target on commas
+    ask(NUCLEI.replace(U, "targets.txt"));
+    ask(NUCLEI.replace("-rl 10", "-rl=10"));
+    ask(`curl -s ${U} | ${NUCLEI}`);
+    ask(NUCLEI, {});
+  });
+
+  it("httpx and katana: one in-scope target, nothing that probes wider or submits", () => {
+    for (const extra of ["-fr", "-path /admin", "-x all", "-pa", "-ss", "-o out", "-l hosts", "-sr", "-H @f", "-probe", "-p 1-65535"]) ask(`httpx -u ${U} -td ${extra}`);
+    ask('httpx -u "http://evil.example/" -td');
+    ask("httpx -u quantum-local -td");                       // not a URL: both schemes, and a file by that name is read as a list
+    const K = `katana -u ${U} -fs fqdn -d 2 -rl 10`;
+    allow(K);
+    for (const drop of [" -fs fqdn", " -d 2", " -rl 10"]) ask(K.replace(drop, ""));
+    ask(K.replace("-fs fqdn", "-fs rdn"));
+    ask(K.replace("-d 2", "-d 9"));
+    ask(K.replace("-rl 10", "-rl 500"));
+    for (const extra of ["-aff", "-hl", "-ns", "-H @f", "-cs evil", "-o out", "-proxy http://evil.example", "-list hosts", "-ct 5h", "-fx"]) ask(`${K} ${extra}`);
+  });
+
+  it("holds the scope port, and is on unless RECON_SCAN says off", () => {
+    const P: GateContext = { scopeHost: "quantum-local", scopePort: "8765" };
+    ask(`httpx -u ${U} -td`, P);
+    allow('httpx -u "http://quantum-local:8765/" -td', P);
+    expect(scanEnabled({})).toBe(true);
+    expect(scanEnabled({ RECON_SCAN: "off" })).toBe(false);
   });
 });

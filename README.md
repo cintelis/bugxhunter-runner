@@ -452,6 +452,7 @@ and what counts as a finding. The security model is in
 | Test one target | [A run](#a-run) |
 | Know a finding rests on a real response | [The evidence check](#the-evidence-check) |
 | See how findings combine | [Attack paths](#attack-paths) |
+| Start from what scanners see before the model spends a token on guessing | [Scanner first pass](#scanner-first-pass) |
 | Check what the target runs against today's known vulnerabilities | [Known vulnerabilities](#known-vulnerabilities) |
 | Not lose what was noticed along the way | [Leads](#leads) |
 | Build on earlier runs, and keep results across restarts | [Memory](#memory) |
@@ -543,6 +544,36 @@ path that stops (a write you declined, a step that did not work, the rounds runn
 The chain pass does not run after an error, rate limits or a stop. It spends what is left of
 the token budget and no more: once a run has two findings, the main loop leaves 15% of the
 budget for it. The start dialog has a checkbox to leave the chain pass out of a run.
+
+### Scanner first pass
+
+A run starts with three scans, before the model forms a hypothesis of its own: `httpx` for
+what the target runs, `katana` for what it links to (two levels deep, two minutes at most),
+and `nuclei` for what it exposes. The kickoff gives the executor each command written out,
+and the gate answers for exactly that shape, so they run without an approval:
+
+- one target, the in-scope origin;
+- a request rate of at most 20 a second (the kickoff asks for 10, and 15 for `nuclei`);
+- `nuclei` only with tags that look and do not touch (`tech`, `exposure`, `misconfig`,
+  `panel`, `config` and a few like them), only templates that declare `GET` and no method
+  that writes, no callback server, no redirects followed;
+- `katana` held to the target's own host name;
+- no session: a scan is always logged out.
+
+Anything else waits for you as an approval card: the `cve` and `default-login` tags (many
+of those templates exploit or log in), a template of the agent's own, a list of targets, an
+output file, a header. What the scans report is where to look, not a finding: products and
+versions go to the [known vulnerabilities](#known-vulnerabilities) lookup, endpoints and
+exposures become [leads](#leads), and only what the executor then confirms with a request
+of its own goes to the verifier.
+
+The `nuclei` pass in the kickoff is the `exposure`, `misconfig` and `config` tags at medium
+severity and above: on templates v10.5.3 that is 945 templates and about 2,900 requests, a
+little over three minutes, and every request in a measured run was a GET. The read-only
+filter is nuclei's own, on what a template declares: across all the allowed tags it left 2
+templates out of 4,473 that also carry a raw request with another method.
+A retest does not scan. Set `RECON_SCAN=off` to start runs without the first pass, and use
+it on the lean agent image, which does not carry the scanners.
 
 ### Known vulnerabilities
 
@@ -736,6 +767,7 @@ nobody is there to unlock.
 | `OPEN_RUNNER_WORKSPACE` | `/workspace` (local: `~/bugxhunter/repos`) | Remote mode: projects must live under this folder. Both modes: where GitHub clones land |
 | `SCX_PROXY_TOKEN` | unset | Enables the `/scx/v1` key proxy for the sandboxed agent |
 | `RECON_CVE_LOOKUP` | on | `off` stops a run from looking up [known vulnerabilities](#known-vulnerabilities) in OSV and NVD |
+| `RECON_SCAN` | on | `off` stops a run from starting with the [scanner first pass](#scanner-first-pass) |
 | `RECON_PROFILE` | `recon-balanced` (`recon-open` without an Anthropic key) | Model profile for [supervised recon](#supervised-recon); `RECON_PROFILES_FILE` adds your own (JSON) |
 | `RECON_EXECUTOR_MODEL`, `RECON_TRIAGE_MODEL`, `RECON_VERIFY_MODEL`, `RECON_ESCALATE_MODEL` | from the profile | One recon role's model, as `provider/model` |
 | `RECON_ESCALATE_AFTER` | `2` | Stuck rounds before the executor moves to the escalation model |
