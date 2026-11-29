@@ -273,6 +273,77 @@ export interface GateContext {
   headerFileB?: string;
   /** Requests that change state which this run may send without a person: the run's write allowlist. */
   writes?: readonly WriteRule[];
+  /**
+   * The agent's shell is a POSIX one (the Docker agent, or a runner on Linux or macOS), where a
+   * single-quoted word is literal to the last character. Only then may a write carry a JSON
+   * body, which cannot be written without quotes inside quotes.
+   */
+  posixShell?: boolean;
+  /** Set by the gate itself once it has lifted a JSON body out of the command. */
+  jsonBodyLifted?: boolean;
+}
+
+/** Longer than any command a run needs; reading one costs time on the server's one thread. */
+const MAX_COMMAND = 16_000;
+
+/** What stands in for a lifted JSON body while the rest of the command is read. */
+const JSON_BODY_TOKEN = "BXHJSONBODY";
+
+/**
+ * Find the one place a JSON body may be: a single-quoted word, outside any double quotes,
+ * that is the value of `-d` or `--data-raw` and ends at a space or the end of the command.
+ * Returns the command with that word replaced by a plain token, and the body. A POSIX shell
+ * passes such a word through untouched, whatever is in it, so the gate can read the rest of
+ * the command by its usual rules and judge the body as data.
+ */
+export function liftJsonBody(command: string): { command: string; body: string } | null {
+  let dq = false;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (dq) { if (c === '"') dq = false; continue; }
+    if (c === '"') { dq = true; continue; }
+    if (c !== "'") continue;
+    const end = command.indexOf("'", i + 1);
+    if (end < 0) return null;
+    const before = command.slice(0, i), after = command[end + 1];
+    if (/(?:^|[ \t])(?:-d|--data-raw)[ \t]+$/.test(before) && (after === undefined || after === " " || after === "\t")) {
+      return { command: before + JSON_BODY_TOKEN + command.slice(end + 1), body: command.slice(i + 1, end) };
+    }
+    i = end;
+  }
+  return null;
+}
+
+/** Is this a body the gate will let a listed write carry: JSON, printable, of bounded length, and not a method override? */
+function jsonBodyOk(body: string): boolean {
+  if (body.length > MAX_WRITE_BODY || /[^\x20-\x7e]/.test(body) || !/^[{[]/.test(body) || overridesMethod(body)) return false;
+  let parsed: unknown;
+  try { parsed = JSON.parse(body); } catch { return false; }
+  // The keys as the server will read them: `"_method"` is `_method` once parsed.
+  const stack: unknown[] = [parsed];
+  for (let n = 0; stack.length; n++) {
+    const v = stack.pop();
+    if (n > 5000) return false;
+    if (Array.isArray(v)) stack.push(...v);
+    else if (v && typeof v === "object") {
+      for (const [k, child] of Object.entries(v)) {
+        if (/method/i.test(k) && /^[^a-z]*method$/i.test(k)) return false; // _method, .method, __method
+        stack.push(child);
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Does this URL or body ask the server to treat the request as another method? Read as
+ * written and as a server would decode it: `%5Fmethod=`, and `.method=`, which PHP reads as
+ * `_method`.
+ */
+function overridesMethod(text: string): boolean {
+  const forms = [text];
+  try { forms.push(decodeURIComponent(text.replace(/\+/g, " "))); } catch { /* a stray %: the written form is all there is */ }
+  return forms.some((t) => /(?:^|[?&;"'])\s*[._]+method\s*["']?\s*[=:]/i.test(t));
 }
 
 /** One line of a run's write allowlist: a method and a path, exact or (`prefix`) everything under it. */
@@ -281,11 +352,15 @@ const WRITE_METHODS = ["POST", "PUT", "PATCH", "DELETE"];
 export const MAX_WRITE_RULES = 20;
 /** The longest request body a gate-approved write may carry. */
 const MAX_WRITE_BODY = 4096;
-/** A parameter many frameworks read as the real method. */
-const METHOD_OVERRIDE = /(?:^|[?&])_method=/i;
+/** A parameter many frameworks read as the real method: see overridesMethod. */
+const METHOD_OVERRIDE = { test: (text: string) => overridesMethod(text) };
+/** Headers that a proxy or framework routes on: with a write they would defeat the rule's path. A read may carry them: that is a probe. */
+const ROUTING_HEADERS = new Set(["x-original-url", "x-rewrite-url", "x-forwarded-prefix", "x-forwarded-uri"]);
 /** Request headers that pick another site, reframe the request, or override its method. */
-const STEERING_HEADERS = new Set(["host", "transfer-encoding", "content-length", "te", "connection", "upgrade", "x-forwarded-host",
-  "x-http-method-override", "x-http-method", "x-method-override"]);
+const STEERING_HEADERS = new Set(["host", "transfer-encoding", "content-length", "content-encoding", "te", "trailer", "expect", "connection", "upgrade", "x-forwarded-host",
+  "x-http-method-override", "x-http-method", "x-method-override", "x-original-method"]);
+/** A header's name as a server may fold it: lower case, `_` read as `-` (CGI and WSGI stacks do). */
+const headerName = (v: string) => v.split(/[:;]/)[0].trim().toLowerCase().replace(/_/g, "-");
 
 /**
  * Read a write allowlist as a person types it: one rule a line, `POST /cart/check`, or
@@ -425,7 +500,21 @@ const CURL_SAFE_NOVAL_LETTERS = new Set([..."sSiIkfgq#v64"]);
  * if it is shell-neutral (no metacharacters) AND every stage positively validates.
  */
 export function classifyCommand(command: string, ctx: GateContext = {}): "allow" | "ask" {
-  if (!command) return "ask";
+  if (!command || command.length > MAX_COMMAND) return "ask";
+  // A word that starts with # begins a comment to the shell: the rest would be read here and not run there.
+  if (/(?:^|[ \t])#/.test(command.replace(/"[^"]*"|'[^']*'/g, "Q"))) return "ask";
+  // A JSON body for a listed write, on a POSIX shell only: lift it out, judge it as data, and read
+  // the rest of the command by the rules below. Everything else about the request is checked as ever.
+  if (ctx.posixShell && ctx.writes?.length && !ctx.jsonBodyLifted) {
+    const lifted = liftJsonBody(command);
+    if (lifted) {
+      if (command.includes(JSON_BODY_TOKEN) || !jsonBodyOk(lifted.body)) return "ask";
+      // The body belongs to the request itself: a curl in the first stage, and nowhere else (`cut -d` takes a value too).
+      const stages = commandStages(lifted.command);
+      if (!stages || stages[0]?.[0] !== "curl" || stages.slice(1).some((st) => st.includes(JSON_BODY_TOKEN))) return "ask";
+      return classifyCommand(lifted.command, { ...ctx, jsonBodyLifted: true });
+    }
+  }
   // Shell metacharacters make a string's effect shell-dependent and unpredictable.
   // Reject them all: the allowed subset then runs identically via argv or a shell.
   // (`|` is handled by splitting into stages; `||` leaves an empty stage -> ask.)
@@ -602,7 +691,8 @@ function curlAllow(args: string[], ctx: GateContext): "allow" | "ask" {
   // A header that renames the host would reach another site behind the same address; one that reframes the
   // request or overrides its method turns a read into something else. `Name;` is curl's way to send a header
   // with no value, so the name ends at a colon or a semicolon.
-  const hostHeader = (v: string) => { const name = v.split(/[:;]/)[0].trim().toLowerCase(); return !name || STEERING_HEADERS.has(name); };
+  const sentHeaders: string[] = [];
+  const hostHeader = (v: string) => { const name = headerName(v); sentHeaders.push(`${name}:${v.slice(v.search(/[:;]/) + 1).trim().toLowerCase()}`); return !name || STEERING_HEADERS.has(name); };
   const tooManyRetries = (v: string) => !/^[0-3]$/.test(v);
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -668,6 +758,10 @@ function curlAllow(args: string[], ctx: GateContext): "allow" | "ask" {
   // A write: only what the person put on this run's allowlist, and never with -I, which would make it a HEAD in name only.
   if (args.some((x) => x === "--head" || (/^-[A-Za-z0-9#]+$/.test(x) && x.includes("I")))) return "ask";
   if (args.some((x) => x === "--retry" || x.startsWith("--retry="))) return "ask"; // a write is sent once
+  if (sentHeaders.some((h) => ROUTING_HEADERS.has(h.split(":")[0]))) return "ask";
+  // A lifted JSON body must be sent as JSON: as a form, a server would split it on & and find parameters in it.
+  if (ctx.jsonBodyLifted && sentHeaders.filter((h) => h.startsWith("content-type:")).join() !== "content-type:application/json") return "ask";
+  if (!ctx.jsonBodyLifted && sentHeaders.some((h) => h.startsWith("content-type:") && !h.includes("x-www-form-urlencoded"))) return "ask"; // a plain -d body is a form
   return writeAllowed(sent, target, ctx) ? "allow" : "ask";
 }
 

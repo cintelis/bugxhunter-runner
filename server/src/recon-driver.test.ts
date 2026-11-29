@@ -218,6 +218,8 @@ describe("a run's write allowlist in the kickoff", () => {
     expect(k).toContain("WRITES ALLOWED FOR THIS RUN");
     expect(k).toContain("- POST /carts/check_domain\n- PUT /api/profile/* (and every path under it)");
     expect(buildReconKickoff({ objective: "o", scope: "http://t", env: ENV, writes: [] })).not.toContain("WRITES ALLOWED");
+    expect(k).toContain("waits for the person's approval");
+    expect(buildReconKickoff({ objective: "o", scope: "http://t", env: ENV, writes, posixShell: true })).toContain(`-d '{"name":"value"}'`);
     expect(buildReconKickoff({ objective: "o", scope: "http://t", env: ENV })).not.toContain("TWO ACCOUNTS");
   });
 });

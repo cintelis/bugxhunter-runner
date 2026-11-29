@@ -308,6 +308,8 @@ export interface ReconDriverOptions {
   writes?: readonly WriteRule[];
   /** Tell the executor about the headless browser (bxh-browser in the agent image). */
   browser?: boolean;
+  /** The agent's shell is a POSIX one: a listed write may then carry a JSON body in single quotes. */
+  posixShell?: boolean;
   /** Called after each lookup. */
   onKnown?: (run: Pick<ReconRun, "components" | "known" | "unchecked">) => void;
 }
@@ -450,7 +452,7 @@ export function buildBrowserRule(session?: Pick<ReconSessionUse, "cookieFile" | 
 }
 
 /** Build the executor's seed prompt: scope fence + env-fidelity gate + objective. */
-export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "scope" | "env" | "prior" | "session" | "lookupVulns" | "scan" | "writes" | "browser">): string {
+export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "scope" | "env" | "prior" | "session" | "lookupVulns" | "scan" | "writes" | "browser" | "posixShell">): string {
   const { objective, scope, env, prior, session } = opts;
   const nonProd = env.nonProdSettings?.length ? ` Known non-production settings: ${env.nonProdSettings.join(", ")}.` : "";
   return [
@@ -462,7 +464,7 @@ export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "
     ...(opts.browser ? [buildBrowserRule(session)] : []),
     LEAD_RULE,
     ...(session && (session.cookieFile || session.headerFile) ? [buildSessionBlock(session)] : []),
-    ...(opts.writes?.length ? [buildWritesBlock(opts.writes)] : []),
+    ...(opts.writes?.length ? [buildWritesBlock(opts.writes, opts.posixShell)] : []),
     ...(prior && (prior.findings.length || prior.paths.length || prior.leads?.length) ? [buildPriorBlock(prior)] : []),
     `Work one hypothesis at a time with the smallest low-impact probe. Read-only probes run freely; anything that changes state pauses for human approval. When you have a candidate, hand it to the recon-verify subagent — do not promote it yourself.`,
     COMMAND_RULE,
@@ -488,11 +490,14 @@ function buildTwoAccountsBlock(flagsA: string, flagsB: string): string {
 }
 
 /** The run's write allowlist, for the executor: which state-changing requests run at once, and how to write them. */
-export function buildWritesBlock(writes: readonly WriteRule[]): string {
+export function buildWritesBlock(writes: readonly WriteRule[], posixShell = false): string {
+  const json = posixShell
+    ? "For a JSON body, put the whole body in single quotes and say what it is: -H \"Content-Type: application/json\" -d '{\"name\":\"value\"}'. It must be valid JSON, and it cannot contain an apostrophe."
+    : "A JSON body cannot be written in that form because of its inner quotes: send it anyway and it waits for the person's approval.";
   return [
     "WRITES ALLOWED FOR THIS RUN: the person has said these requests, which change state, may be sent without asking each time:",
     writes.map((w) => `- ${writeRuleText(w)}${w.prefix ? " (and every path under it)" : ""}`).join("\n"),
-    "Write one as a plain curl command: -X and the method, the URL in double quotes, and the body, if any, with -d in double quotes as a form (name=value&name=value). A JSON body cannot be written in that form because of its inner quotes: send it anyway and it waits for the person's approval. Every other request that changes state still waits for a person, and so does a path with an encoded character in it.",
+    `Write one as a plain curl command: -X and the method, the URL in double quotes, and the body, if any, with -d in double quotes as a form (name=value&name=value). ${json} Every other request that changes state still waits for a person, and so does a path with an encoded character in it.`,
     "Being allowed is not a reason to send one. Send a write only to test a hypothesis, with the smallest harmless value, once, and say afterwards what it changed so the person can undo it. Never use a write to delete data, to change a password, an e-mail address or a payment detail, or to act on anything that is not the test accounts' own unless that is the one thing being shown, and then only on the second test account.",
   ].join("\n");
 }
@@ -1075,7 +1080,7 @@ export async function driveRecon(opts: ReconDriverOptions): Promise<ReconRunResu
   const { host: scopeHost, port: scopePort } = originOf(opts.scope);
   const gate = (p: ReconPermission) => reconGateDecision(p, {
     scopeHost, scopePort, cookieFile: opts.session?.cookieFile, headerFile: opts.session?.headerFile,
-    cookieFileB: opts.session?.second?.cookieFile, headerFileB: opts.session?.second?.headerFile, writes: opts.writes,
+    cookieFileB: opts.session?.second?.cookieFile, headerFileB: opts.session?.second?.headerFile, writes: opts.writes, posixShell: opts.posixShell,
   });
   if (opts.retest?.length) {
     const { stopped, retests } = await driveRetest(run, opts, gate);

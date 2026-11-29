@@ -59,7 +59,24 @@ them under bash or sh; the cmd.exe cases above are what it found. The allowlist:
   review found the first version comparing the resolved form.) A `_method` parameter in the
   URL or the body asks, and so does a method-override header, on any request: frameworks
   read those as the real method. `-X` must be in upper case (curl sends it as typed), and
-  `--retry` with a write asks. One body at most,
+  `--retry` with a write asks.
+  A JSON body is the one place the gate reads a single-quoted word with quotes and spaces in
+  it, and only when the agent's shell is known to be a POSIX one (`posixShell`: a remote agent
+  whose project folder is a POSIX path, which is the Docker agent; never a local agent, whose
+  shell is the machine's own), where such a word is literal to its last character.
+  The gate finds it with its own scanner: a single-quoted word that starts outside every
+  double-quoted string, is the value of `-d` or `--data-raw` in a first-stage `curl`, and ends
+  at a space or the end of the command. It replaces the word with a plain token, reads the
+  rest of the command by the usual rules, and judges the body as data: valid JSON, printable
+  ASCII, at most 4,096 characters, no method-override key at any depth of the parsed value
+  (so `"_method"` is caught), and sent with exactly one `Content-Type: application/json`
+  (as a form, a server would split it on `&` and decode `%5Fmethod` out of a string). An
+  independent review ran 64,000 allowed commands through bash and dash and found the argv
+  the gate believed in every one; what it found were these body rules, a method override
+  written percent-encoded or as `.method` in a form or a URL (now read decoded), routing
+  headers on a write, and a word starting with `#`, which the shell reads as a comment and
+  the gate read as an argument (now asks). Commands over 16,000 characters ask unread. On Windows without Docker it still asks:
+  cmd.exe does not treat `'` as a quote. One body at most,
   through `-d`/`--data` (a leading `@`, which reads a file, asks) or `--data-raw`, up to 4,096
   characters; `--data-binary`, `--data-urlencode`, `-F`, `-T` and `--json` are on no list.
   `-I` with a write asks, and so does `-X` given twice. A rule is a path on the in-scope

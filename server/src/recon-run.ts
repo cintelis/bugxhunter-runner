@@ -352,6 +352,8 @@ export interface ReconStart {
   writes?: readonly WriteRule[];
   /** Tell the executor about the headless browser. */
   browser?: boolean;
+  /** The agent's shell is a POSIX one (see GateContext.posixShell). */
+  posixShell?: boolean;
   /** Keeps the finished run for later ones, and says whether it could. */
   remember?: (state: ReconState) => ReconState["kept"];
 }
@@ -459,7 +461,7 @@ export async function startRecon(o: ReconStart): Promise<ReconState> {
   };
   // A path recorded during the main loop: shown at once, and the run stays in its main phase.
   const onChains = (chains: readonly ReconChain[]) => { state.chains = [...chains]; };
-  void driveRecon({ objective, scope, env: o.env, runner: seam, harness, rateLimited: () => runner.rateLimited(), onChainPass, onChains, prior: o.prior, session: o.session, retest: o.retest, onRetest, onLeads, onKnown, lookupVulns: o.retest?.length ? undefined : o.lookupVulns, scan: o.retest?.length ? false : o.scan, writes: o.writes, browser: o.browser })
+  void driveRecon({ objective, scope, env: o.env, runner: seam, harness, rateLimited: () => runner.rateLimited(), onChainPass, onChains, prior: o.prior, session: o.session, retest: o.retest, onRetest, onLeads, onKnown, lookupVulns: o.retest?.length ? undefined : o.lookupVulns, scan: o.retest?.length ? false : o.scan, writes: o.writes, browser: o.browser, posixShell: o.posixShell })
     .then((result) => {
       snapshot(run); // last live numbers before the status flips
       state.status = "finished";
