@@ -181,7 +181,12 @@ describe("what the agent may ask Metasploit for (after an independent review)", 
     expect(takeGrant(argv, 1_000 + 5 * 60_000)).toBeUndefined();                                            // expired
     noteStarted({ uuid: "0123456789abcdef01234567" });
     expect(startedHere("0123456789abcdef01234567")).toBe(true);
-    expect(startedHere("ffffffffffffffffffffffff")).toBe(false);                                            // someone else's run in the same Metasploit
+    expect(startedHere("ffffffffffffffffffffffff")).toBe(false);
+    // What msfmcpd really answers to msf_module_execute (seen in a lab run, where the result could not be read back).
+    noteStarted({ metadata: { query_time: 0.349 }, data: { job_id: 0, uuid: "zhG5h6keANCBVCZq5Qtn6Gf6" } });
+    expect(startedHere("zhG5h6keANCBVCZq5Qtn6Gf6")).toBe(true);
+    noteStarted({ data: { uuid: "../../x" } });
+    expect(startedHere("../../x")).toBe(false);                                            // someone else's run in the same Metasploit
   });
 
   it("refuses owned-target mode where Metasploit would read the name as its own machine", () => {

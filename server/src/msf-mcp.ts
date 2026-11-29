@@ -285,7 +285,9 @@ export function clearGrants(): void { grants.length = 0; }
 /** The ids of runs this runner started: the only results the agent may read back. */
 const started = new Set<string>();
 export function noteStarted(value: unknown): void {
-  const id = value && typeof value === "object" ? (value as Record<string, unknown>).uuid : undefined;
+  // msfmcpd answers {"metadata":…, "data":{"job_id":0,"uuid":"…"}}; take a bare {"uuid"} too.
+  const obj = (v: unknown) => (v && typeof v === "object" ? v as Record<string, unknown> : undefined);
+  const id = obj(obj(value)?.data)?.uuid ?? obj(value)?.uuid;
   if (typeof id === "string" && /^[A-Za-z0-9]{8,64}$/.test(id)) { if (started.size > 500) started.clear(); started.add(id); }
 }
 export const startedHere = (uuid: unknown): boolean => typeof uuid === "string" && started.has(uuid);

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { cveLookupEnabled, lookupKnownVulns, parseComponents, readNvd, readOsv } from "./recon-cve.js";
+import { cpeFor, cveLookupEnabled, lookupKnownVulns, parseComponents, readNvd, readOsv } from "./recon-cve.js";
 import { buildKnownBlock, buildReconKickoff, driveRecon, ReconRun, type ReconSessionRunner, type ReconTurnResult } from "./recon-driver.js";
 import type { EnvFidelity } from "./recon.js";
 
@@ -79,10 +79,24 @@ describe("the lookup", () => {
     );
     expect(calls[0]).toEqual({ url: "https://api.osv.dev/v1/query", body: JSON.stringify({ version: "3.4.1", package: { name: "jquery", ecosystem: "npm" } }) });
     expect(calls[1].url).toBe("https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=cpe%3A2.3%3Aa%3A*%3Anginx%3A1.18.0&resultsPerPage=50");
-    expect(calls[2].url).toContain("apache_httpd%3A2.4.49");
+    expect(calls[2].url).toContain("cpe%3A2.3%3Aa%3Aapache%3Ahttp_server%3A2.4.49");
     expect(waits).toHaveLength(1); // NVD's allowance: a gap before the second NVD request only
     expect(r.unchecked).toEqual([]);
     expect(r.vulns.map((v) => v.id)).toEqual(["CVE-2020-11022", "GHSA-no-cve", "CVE-2021-23017", "CVE-2009-0001", "CVE-2021-23017", "CVE-2009-0001"]);
+  });
+
+  it("asks NVD under its own product name for a server banner, once for both spellings", async () => {
+    // A lab run on Apache 2.4.49 listed nothing: NVD files it as apache:http_server, not "apache".
+    expect(cpeFor("Apache", "2.4.49")).toBe("cpe:2.3:a:apache:http_server:2.4.49");
+    expect(cpeFor("httpd", "2.4.49")).toBe("cpe:2.3:a:apache:http_server:2.4.49");
+    expect(cpeFor("Microsoft-IIS", "10.0")).toBe("cpe:2.3:a:microsoft:internet_information_services:10.0");
+    expect(cpeFor("Apache-Coyote", "1.1")).toBe("cpe:2.3:a:apache:tomcat:1.1");
+    expect(cpeFor("nginx", "1.18.0")).toBe("cpe:2.3:a:*:nginx:1.18.0");
+    expect(cpeFor("Some Thing", "1.0")).toBe("cpe:2.3:a:*:some_thing:1.0");
+    const urls: string[] = [];
+    const fetchImpl = async (url: string) => { urls.push(url); return { ok: true, status: 200, json: async () => ({ vulnerabilities: [] }) }; };
+    await lookupKnownVulns([{ name: "apache", version: "2.4.49" }, { name: "httpd", version: "2.4.49" }], { fetch: fetchImpl, wait: async () => {}, msf: null });
+    expect(urls.filter((u) => u.includes("nvd.nist.gov"))).toHaveLength(1);
   });
 
   it("never throws: a database that fails leaves its components unchecked", async () => {

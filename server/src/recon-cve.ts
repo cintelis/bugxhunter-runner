@@ -140,6 +140,25 @@ export interface LookupResult {
 }
 
 /**
+ * NVD's vendor:product for names a banner gives that are not NVD's product name. A server's
+ * banner says "Apache" or "httpd"; NVD files the web server as apache:http_server, so a match on
+ * the banner word finds nothing (a lab run on Apache 2.4.49 listed no CVE-2021-41773).
+ */
+const NVD_PRODUCTS: Readonly<Record<string, string>> = {
+  apache: "apache:http_server", httpd: "apache:http_server", "apache httpd": "apache:http_server", "apache http server": "apache:http_server", apache2: "apache:http_server",
+  "apache-coyote": "apache:tomcat", "apache tomcat": "apache:tomcat", tomcat: "apache:tomcat",
+  iis: "microsoft:internet_information_services", "microsoft-iis": "microsoft:internet_information_services",
+  "eclipse jetty": "*:jetty",
+};
+
+/** The CPE NVD is asked about: a known product's vendor and name, or any vendor with the name as given. */
+export function cpeFor(name: string, version: string): string {
+  const key = name.trim().toLowerCase().replace(/[\s_]+/g, " ");
+  const product = NVD_PRODUCTS[key] ?? `*:${key.replace(/[^a-z0-9._-]/g, "_")}`;
+  return `cpe:2.3:a:${product}:${version.toLowerCase()}`;
+}
+
+/**
  * Ask OSV and NVD about each component. Never throws: a database that cannot be reached
  * leaves its components in `unchecked`, and the run goes on without them.
  */
@@ -153,6 +172,7 @@ export async function lookupKnownVulns(
   const unchecked: string[] = [];
   const keep = (found: ReconKnownVuln[]) => vulns.push(...found.sort(worstFirst).slice(0, MAX_PER_COMPONENT));
   let nvd = 0;
+  const asked = new Set<string>();
   for (const c of components) {
     const label = `${c.name} ${c.version}`;
     try {
@@ -166,8 +186,9 @@ export async function lookupKnownVulns(
       if (nvd >= MAX_NVD) { unchecked.push(label); continue; }
       if (nvd > 0) await wait(NVD_GAP_MS);
       nvd += 1;
-      // A CPE match on product and version, any vendor: NVD's own matching of affected ranges.
-      const cpe = `cpe:2.3:a:*:${c.name.toLowerCase().replace(/[^a-z0-9._-]/g, "_")}:${c.version.toLowerCase()}`;
+      const cpe = cpeFor(c.name, c.version);
+      if (asked.has(cpe)) continue;   // "apache 2.4.49" and "httpd 2.4.49" are one product
+      asked.add(cpe);
       keep(readNvd(await getJson(fetchImpl, `https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=${encodeURIComponent(cpe)}&resultsPerPage=50`), c));
     } catch {
       unchecked.push(label);
