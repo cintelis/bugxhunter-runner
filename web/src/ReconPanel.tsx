@@ -31,6 +31,8 @@ export interface ReconRequest {
   mode?: "retest";
   /** The write allowlist, one rule a line. */
   writes?: string;
+  /** Test the one target with several workers at once, each on an area of its own. */
+  split?: boolean;
   /** Concurrency mode: when more than one target was given, all of them (`scope` is then the first). */
   targets?: string[];
   maxWorkers?: number;
@@ -66,6 +68,7 @@ export function ReconDialog({ onStart, onClose }: { onStart: (r: ReconRequest) =
   const [sessionB, setSessionB] = useState<ReconSessionInfo | null>(null);
   const [pairingFor, setPairingFor] = useState<"a" | "b">("a");
   const [writes, setWrites] = useState("");
+  const [split, setSplit] = useState(false);
   const [workers, setWorkers] = useState(3);
   const [totalBudget, setTotalBudget] = useState("");
   const [busy, setBusy] = useState(false);
@@ -154,6 +157,7 @@ export function ReconDialog({ onStart, onClose }: { onStart: (r: ReconRequest) =
         useSession: many || (Boolean(session) && useSession),
         ...(!many && retest && memory?.findings ? { mode: "retest" as const } : {}),
         ...(!many && !retest && writes.trim() ? { writes: writes.trim() } : {}),
+        ...(single && !retest && split ? { split: true } : {}),
       });
       onClose();
     } catch (e) {
@@ -273,6 +277,16 @@ export function ReconDialog({ onStart, onClose }: { onStart: (r: ReconRequest) =
             programme's rules allow it and the change is harmless on your test accounts. A <span className="mono">*</span> at the end covers every path under it.
           </div>
         </div>
+      )}
+      {single && !retest && (
+        <label className="recon-consent recon-option">
+          <input type="checkbox" checked={split} onChange={(e) => setSplit(e.target.checked)} />
+          <span>
+            Test in parallel: four workers at once, each on its own area (exposure and configuration, access control,
+            authentication and sessions, input handling). Faster and broader; each worker has its own token budget, so it can
+            cost up to four times as much, and the target gets up to four requests at a time.
+          </span>
+        </label>
       )}
       {memory && (
         <label className="recon-consent recon-option">

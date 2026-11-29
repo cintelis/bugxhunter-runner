@@ -303,6 +303,8 @@ export interface ReconState {
 /** One target of a batch, and the recon run on it once it has started. */
 export interface ReconBatchWorker {
   target: string;
+  /** The worker's share of the target, when one target was split between several workers. */
+  area?: string;
   /**
    * `queued`: waiting for a free worker. `starting` / `running`: a run is going on `sessionID`.
    * `finished`: the run ended (see `recon.stopped` for how). `failed`: it could not be started.

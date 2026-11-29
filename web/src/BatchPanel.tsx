@@ -7,7 +7,7 @@
  */
 import { formatTokens } from "./format";
 import { ReconFindings } from "./ReconPanel";
-import { batchSummary, progressLabel, workerNote } from "./reconView";
+import { areaName, batchSummary, progressLabel, workerNote } from "./reconView";
 import type { ReconBatchApproval, ReconBatchState, ReconBatchWorker } from "../../shared/agent";
 
 interface Props {
@@ -61,7 +61,7 @@ export function BatchPanel({ batch, approvals, onReply, onStop, onDismiss }: Pro
       )}
 
       <div className="batch-workers">
-        {batch.workers.map((w) => <WorkerRow key={w.target} w={w} />)}
+        {batch.workers.map((w) => <WorkerRow key={`${w.target}\n${w.area ?? ""}`} w={w} />)}
       </div>
     </div>
   );
@@ -76,6 +76,7 @@ function WorkerRow({ w }: { w: ReconBatchWorker }) {
       <summary>
         <span className={`badge batch-${w.status}`}>{w.status}</span>
         <span className="mono batch-target">{w.target}</span>
+        {w.area && <span className="badge" title={w.area}>{areaName(w.area)}</span>}
         {r && <span>{progressLabel(r)}</span>}
         {r && <span>{formatTokens(r.tokens)}/{formatTokens(r.budgetTokens)} tokens</span>}
         {r && <span>{r.findings.length} finding{r.findings.length === 1 ? "" : "s"}{r.chains?.length ? `, ${r.chains.length} path${r.chains.length === 1 ? "" : "s"}` : ""}</span>}

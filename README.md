@@ -462,6 +462,7 @@ and what counts as a finding. The security model is in
 | Test whether one user can reach another user's data | [Two accounts](#two-accounts) |
 | Let a run send the few writes a programme allows, without asking each time | [Write allowlist](#write-allowlist) |
 | Test several targets at once | [Concurrency mode](#concurrency-mode) |
+| Test one target faster and more broadly, with several workers | [One target, several workers](#one-target-several-workers) |
 | Choose the models | [Recon models](#recon-models) |
 
 ### A run
@@ -805,6 +806,39 @@ each finished worker found is kept per target as for any run. All workers share 
 (in Docker, one container with 4 GB and 2 CPUs), which is the practical limit on how many are
 worth running at once. The audit log records `recon.batch.started` and `recon.batch.finished`
 beside each worker's own events.
+
+#### One target, several workers
+
+One executor works one hypothesis at a time, so on a large application a run's rounds and
+budget go on whatever it looked at first. For a single target, the start dialog has *Test in
+parallel*: the target is split into four areas, and one worker takes each.
+
+| Area | What its worker looks at |
+|---|---|
+| Exposure and configuration | files, backups, debug and admin endpoints, API docs, bundles and source maps, headers, known vulnerabilities |
+| Access control | what one user, or a visitor, can reach of another user's or a higher role's objects and functions |
+| Authentication and sessions | login, logout, registration, password reset, tokens and cookies |
+| Input handling | redirects, reflected and stored input, injection, CORS, anything that fetches a URL it is given |
+
+It is a batch of workers on one target, so everything above holds: one approval list, a
+budget each, *stop all*. What differs:
+
+- **Each worker is told its area**, that the others have theirs, and to note what belongs to
+  another area as a lead without following it.
+- **Only the first worker runs the [scanner first pass](#scanner-first-pass)**, so the target
+  is scanned once.
+- **They share the target's logged-in sessions, memory and [write allowlist](#write-allowlist).**
+  A write on the list can be sent by any of the four.
+- **Load on the target.** Each worker sends one request at a time, so the target sees up to
+  four at once, plus the scan at its fixed rate. There is no shared rate limit across workers
+  beyond that.
+- **Cost.** Four budgets, not one: up to four times the tokens of a single run.
+- **The same thing can be found twice.** Workers do not see each other's findings during the
+  run, so two may report one weakness from different sides. Memory merges the two only when
+  their title and standard id are the same, so expect to read some findings twice.
+
+The API takes your own areas: `POST /api/agent/recon/batch` with one target and
+`areas: ["…", "…"]` (two to six), or `areas: true` for the four above.
 
 ### Recon models
 
