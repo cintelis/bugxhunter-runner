@@ -41,7 +41,7 @@ import { VERSION } from "./version.js";
 import { apiLimiter, fileLimiter, staticLimiter } from "./ratelimit.js";
 import { createWorkspace, deleteWorkspace, listFiles, listWorkspaces, saveUpload, WORKSPACES_ROOT } from "./workspaces.js";
 import * as github from "./github.js";
-import { parseReconHarness, scanEnabled, setAnthropicAvailable } from "./recon.js";
+import { parseReconHarness, parseWriteRules, scanEnabled, setAnthropicAvailable } from "./recon.js";
 import {
   EXECUTOR_AGENT, inRunningRecon, parseEnvFidelity, reconState, startRecon, stopRecon, type ReconBackend,
 } from "./recon-run.js";
@@ -823,6 +823,7 @@ app.post("/api/agent/recon", async (req, res) => {
     const b = (req.body ?? {}) as {
       sessionID?: string; directory?: string; scope?: string; objective?: string; env?: unknown;
       authorised?: boolean; maxRounds?: number; budgetTokens?: number; chainPass?: unknown; useMemory?: boolean; useSession?: boolean; mode?: string;
+      writes?: unknown;
     };
     if (!b.sessionID) return res.status(400).json({ error: { message: "sessionID required" } });
     if (b.authorised !== true) return res.status(400).json({ error: { message: "Confirm that you are authorised to test this target." } });
@@ -844,6 +845,8 @@ app.post("/api/agent/recon", async (req, res) => {
 interface ReconLaunch {
   scope?: string; objective?: string; env?: unknown; maxRounds?: number; budgetTokens?: number; chainPass?: unknown;
   useMemory?: boolean; useSession?: boolean; mode?: string;
+  /** The write allowlist, one rule a line or an array of rules. */
+  writes?: unknown;
 }
 
 /**
@@ -857,9 +860,14 @@ async function launchRecon(directory: string, sessionID: string, b: ReconLaunch,
   if (retest && !retest.length) throw httpError(400, "Nothing is remembered about this target to retest (or the vault is locked).");
   setAnthropicAvailable(configured("anthropic"));
   // The captured session becomes two files in the project folder for this run; startRecon removes them when it ends.
+  // Checked before the session is written out, so a typo in a rule does not leave session files behind.
+  const writes = parseWriteRules(b.writes);
+  if (writes.bad.length) throw httpError(400, `Not a write rule: "${writes.bad[0]}". Write one a line as a method and a path, for example "POST /cart/check" or "PUT /api/profile/*".`);
+  if (writes.rules.length && retest) throw httpError(400, "A retest sends only what earlier runs sent: leave the write allowlist empty.");
   const session = b.useSession === false ? undefined : reconSession.materialise(scope, directory);
   return startRecon({
     session,
+    writes: writes.rules,
     sessionID,
     scope,
     objective: String(b.objective ?? ""),
@@ -962,7 +970,7 @@ app.post("/api/agent/recon/batch/stop", async (req, res) => {
 /** The session held for a target (counts and dates only). */
 app.get("/api/agent/recon/session", (req, res) => {
   try {
-    res.json({ session: reconSession.sessionInfo(typeof req.query.scope === "string" ? req.query.scope : "") });
+    res.json({ session: reconSession.sessionInfo(typeof req.query.scope === "string" ? req.query.scope : "", reconSession.slotOf(req.query.account)) });
   } catch (e) {
     sendError(res, e);
   }
@@ -970,7 +978,7 @@ app.get("/api/agent/recon/session", (req, res) => {
 
 app.delete("/api/agent/recon/session", (req, res) => {
   try {
-    res.json({ deleted: reconSession.forgetSession(typeof req.query.scope === "string" ? req.query.scope : "") });
+    res.json({ deleted: reconSession.forgetSession(typeof req.query.scope === "string" ? req.query.scope : "", reconSession.slotOf(req.query.account)) });
   } catch (e) {
     sendError(res, e);
   }
@@ -979,7 +987,7 @@ app.delete("/api/agent/recon/session", (req, res) => {
 /** A single-use pairing code for the browser extension, good for this target for ten minutes. */
 app.post("/api/agent/recon/session/pair", (req, res) => {
   try {
-    res.json(reconSession.issuePairing(String(req.body?.scope ?? "")));
+    res.json(reconSession.issuePairing(String(req.body?.scope ?? ""), Date.now(), reconSession.slotOf(req.body?.account)));
   } catch (e) {
     sendError(res, e);
   }

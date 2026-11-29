@@ -276,3 +276,48 @@ describe("zip", () => {
     }
   });
 });
+
+describe("a second account", () => {
+  const second = () => capture({ cookies: [cookie({ value: "other-user-value" })], authorization: "Bearer tok-b" });
+
+  it("is kept beside the first, and a second capture of the same login is refused", () => {
+    setUpVault();
+    sessions.redeem(sessions.issuePairing(SCOPE, NOW).token, capture({ authorization: "Bearer tok-a" }), NOW);
+    // The same login sent again as account B: every comparison would then say B can read A's data.
+    const same = sessions.issuePairing(SCOPE, NOW, "b");
+    expect(() => sessions.redeem(same.token, capture({ authorization: "Bearer tok-a" }), NOW)).toThrow(/same login/);
+    expect(sessions.redeem(same.token, second(), NOW + 1)).toMatchObject({ cookies: 1, authorization: true, capturedAt: NOW + 1 }); // the code was not spent
+    expect(fs.readdirSync(path.join(dir, "sessions"))).toHaveLength(2);
+    expect(sessions.sessionInfo(SCOPE)?.capturedAt).toBe(NOW);
+    expect(sessions.sessionInfo(SCOPE, "b")?.capturedAt).toBe(NOW + 1);
+    // And the other way round: account A may not become a copy of B.
+    expect(() => sessions.redeem(sessions.issuePairing(SCOPE, NOW).token, second(), NOW + 2)).toThrow(/same login/);
+
+    expect(sessions.forgetSession(SCOPE, "b")).toBe(true);
+    expect(sessions.sessionInfo(SCOPE, "b")).toBeNull();
+    expect(sessions.sessionInfo(SCOPE)).not.toBeNull();
+    expect(sessions.slotOf("b")).toBe("b");
+    expect(sessions.slotOf("x")).toBe("a");
+  });
+
+  it("is written out as its own two files, which the gate lets curl read, and is named in the kickoff", () => {
+    setUpVault();
+    sessions.redeem(sessions.issuePairing(SCOPE, NOW).token, capture({ authorization: "Bearer tok-a" }), NOW);
+    expect(sessions.materialise(SCOPE, project, NOW)!.second).toBeUndefined();
+    sessions.redeem(sessions.issuePairing(SCOPE, NOW, "b").token, second(), NOW);
+    const use = sessions.materialise(SCOPE, project, NOW)!;
+    expect(use.second).toMatchObject({ cookies: 1, authorization: true });
+    expect(use.second!.cookieFile).toBe(use.cookieFile!.replace("cookies.txt", "cookies-b.txt"));
+    expect(fs.readFileSync(path.join(project, use.second!.cookieFile!), "utf8")).toContain("other-user-value");
+    expect(fs.readFileSync(path.join(project, use.second!.headerFile!), "utf8")).toBe("Authorization: Bearer tok-b\n");
+    expect(fs.readFileSync(path.join(project, use.cookieFile!), "utf8")).not.toContain("other-user-value");
+
+    const k = buildReconKickoff({ objective: "o", scope: SCOPE, env: { kind: "staging", divergences: "none" }, session: use });
+    expect(k).toContain("TWO ACCOUNTS");
+    expect(k).toContain(`-b ${use.second!.cookieFile} -H @${use.second!.headerFile}`);
+    for (const secret of ["other-user-value", "tok-b", "tok-a", "s3cr3t-value"]) expect(k).not.toContain(secret);
+
+    use.cleanup();
+    expect(fs.existsSync(path.join(project, use.second!.cookieFile!))).toBe(false);
+  });
+});

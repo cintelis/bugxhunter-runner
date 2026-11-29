@@ -13,7 +13,7 @@ import { Dialog } from "./Dialog";
 import { formatTokens } from "./format";
 import {
   chainPassNote, keptNote, memoryNote, memorySummary, pathsUsing, progressLabel, proofBadge, RETEST_LABEL, splitLeads, targetLines, retestStopReason, retestSummary,
-  sessionNote, sessionSummary, splitPaths, stoppedAt,
+  sessionNote, sessionSummary, splitPaths, stoppedAt, writesNote,
 } from "./reconView";
 import type { ReconChain, ReconEnv, ReconFinding, ReconMemoryTarget, ReconPairing, ReconRetest, ReconSessionInfo, ReconState } from "../../shared/agent";
 
@@ -29,6 +29,8 @@ export interface ReconRequest {
   useSession: boolean;
   /** "retest": re-check what is remembered about the target instead of exploring it. */
   mode?: "retest";
+  /** The write allowlist, one rule a line. */
+  writes?: string;
   /** Concurrency mode: when more than one target was given, all of them (`scope` is then the first). */
   targets?: string[];
   maxWorkers?: number;
@@ -60,6 +62,10 @@ export function ReconDialog({ onStart, onClose }: { onStart: (r: ReconRequest) =
   const [session, setSession] = useState<ReconSessionInfo | null>(null);
   const [useSession, setUseSession] = useState(true);
   const [pairing, setPairing] = useState<ReconPairing | null>(null);
+  /** The second account held for this target, and which account the pairing code on screen is for. */
+  const [sessionB, setSessionB] = useState<ReconSessionInfo | null>(null);
+  const [pairingFor, setPairingFor] = useState<"a" | "b">("a");
+  const [writes, setWrites] = useState("");
   const [workers, setWorkers] = useState(3);
   const [totalBudget, setTotalBudget] = useState("");
   const [busy, setBusy] = useState(false);
@@ -83,31 +89,43 @@ export function ReconDialog({ onStart, onClose }: { onStart: (r: ReconRequest) =
   useEffect(() => {
     const target = single;
     setSession(null);
+    setSessionB(null);
     setPairing(null);
     if (!target) return;
     let live = true;
-    const t = setTimeout(() => { reconSessionGet(target).then((s) => { if (live) setSession(s); }).catch(() => {}); }, 400);
+    const t = setTimeout(() => {
+      reconSessionGet(target).then((s) => { if (live) setSession(s); }).catch(() => {});
+      reconSessionGet(target, "b").then((s) => { if (live) setSessionB(s); }).catch(() => {});
+    }, 400);
     return () => { live = false; clearTimeout(t); };
   }, [single]);
   useEffect(() => {
     if (!pairing) return;
     const target = scope.trim();
-    const had = session?.capturedAt ?? 0;
+    const account = pairingFor;
+    const had = (account === "b" ? sessionB : session)?.capturedAt ?? 0;
     const t = setInterval(() => {
       if (Date.now() > pairing.expiresAt) return setPairing(null);
-      reconSessionGet(target).then((s) => { if (s && s.capturedAt > had) { setSession(s); setUseSession(true); setPairing(null); } }).catch(() => {});
+      reconSessionGet(target, account).then((s) => {
+        if (!s || s.capturedAt <= had) return;
+        if (account === "b") setSessionB(s); else setSession(s);
+        setUseSession(true); setPairing(null);
+      }).catch(() => {});
     }, 2500);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- restart only when a new code is issued
   }, [pairing]);
 
-  async function pair() {
+  async function pair(account: "a" | "b" = "a") {
     setError(null);
-    try { setPairing(await reconSessionPair(scope.trim())); } catch (e) { setError((e as Error).message); }
+    try { setPairingFor(account); setPairing(await reconSessionPair(scope.trim(), account)); } catch (e) { setError((e as Error).message); }
   }
-  async function forgetSession() {
+  async function forgetSession(account: "a" | "b" = "a") {
     setError(null);
-    try { await reconSessionForget(scope.trim()); setSession(null); } catch (e) { setError((e as Error).message); }
+    try {
+      await reconSessionForget(scope.trim(), account);
+      if (account === "b") setSessionB(null); else setSession(null);
+    } catch (e) { setError((e as Error).message); }
   }
 
   async function forget() {
@@ -135,6 +153,7 @@ export function ReconDialog({ onStart, onClose }: { onStart: (r: ReconRequest) =
         useMemory: many || (Boolean(memory) && useMemory),
         useSession: many || (Boolean(session) && useSession),
         ...(!many && retest && memory?.findings ? { mode: "retest" as const } : {}),
+        ...(!many && !retest && writes.trim() ? { writes: writes.trim() } : {}),
       });
       onClose();
     } catch (e) {
@@ -212,8 +231,26 @@ export function ReconDialog({ onStart, onClose }: { onStart: (r: ReconRequest) =
               <button type="button" className="btn-link" disabled={busy} onClick={() => void pair()}>capture one from your browser</button>
             </div>
           )}
+          {session && (
+            <div className="hint">
+              {sessionB ? (
+                <>
+                  Second account held ({sessionSummary(sessionB)}): the run also tests whether one account can reach the other's data.{" "}
+                  <button type="button" className="btn-link" disabled={busy} onClick={() => void pair("b")}>capture again</button>{" · "}
+                  <button type="button" className="btn-link" disabled={busy} onClick={() => void forgetSession("b")}>forget</button>
+                </>
+              ) : (
+                <>
+                  For access-control tests (can one user reach another's data), add a second account:{" "}
+                  <button type="button" className="btn-link" disabled={busy} onClick={() => void pair("b")}>capture a second account</button>.
+                  Log in to it in another browser profile, so the first stays logged in.
+                </>
+              )}
+            </div>
+          )}
           {pairing && (
             <div className="recon-pairing">
+              {pairingFor === "b" && <div><strong>Second account.</strong> Use a different login from the first, in another browser profile with the extension installed there too.</div>}
               <div>
                 1. Install the extension once: <a href="/api/agent/recon/extension.zip">download</a>, unzip, then in
                 Chrome or Edge open <span className="mono">chrome://extensions</span>, turn on Developer mode and choose Load unpacked.
@@ -224,6 +261,17 @@ export function ReconDialog({ onStart, onClose }: { onStart: (r: ReconRequest) =
               <div className="hint">Waiting for the extension…</div>
             </div>
           )}
+        </div>
+      )}
+      {single && !retest && (
+        <div className="field">
+          <label htmlFor="recon-writes">Writes the run may send without asking (optional, one a line)</label>
+          <textarea id="recon-writes" rows={2} className="mono" spellCheck={false} placeholder={"POST /cart/check\nPUT /api/profile/*"}
+            value={writes} onChange={(e) => setWrites(e.target.value)} />
+          <div className="hint">
+            Leave empty and every request that changes anything waits for your approval. List a method and a path only where the
+            programme's rules allow it and the change is harmless on your test accounts. A <span className="mono">*</span> at the end covers every path under it.
+          </div>
         </div>
       )}
       {memory && (
@@ -306,6 +354,7 @@ export function ReconFindings({ recon }: { recon: ReconState }) {
   return (
     <div className="recon-findings">
       {loggedIn && <div className="hint recon-from">{loggedIn}</div>}
+      {writesNote(recon) && <div className="hint recon-from">{writesNote(recon)}</div>}
       {from && <div className="hint recon-from">{from}</div>}
       {(demonstrated.length > 0 || chaining) && (
         <div className="recon-section">
@@ -346,6 +395,7 @@ function RetestResults({ recon }: { recon: ReconState }) {
   return (
     <div className="recon-findings">
       {loggedIn && <div className="hint recon-from">{loggedIn}</div>}
+      {writesNote(recon) && <div className="hint recon-from">{writesNote(recon)}</div>}
       <div className="recon-section">
         <div className="perm-title recon-title">Retest · {retestSummary(retests)} · {recon.env.kind}</div>
         {recon.error && <div className="hint danger">{recon.error}</div>}

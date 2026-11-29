@@ -42,33 +42,55 @@ header, or more than three retries. An independent review of these rules found n
 them under bash or sh; the cmd.exe cases above are what it found. The allowlist:
 
 - a **`curl` GET/HEAD to exactly the in-scope origin** — host **and** port checked with the WHATWG
-  `URL` parser, no userinfo, no redirects (`-L`), flags from a positive allowlist (unknown flag → ask);
+  `URL` parser, no userinfo, no redirects (`-L`), flags from a positive allowlist (unknown flag → ask).
+  The scheme goes with the port (`http://` to port 443 asks: it would send a session in the
+  clear). A header asks when it names the host, reframes the request or overrides its method
+  (`Host`, `Transfer-Encoding`, `Content-Length`, `Connection`, `Upgrade`, `X-Forwarded-Host`,
+  the method-override headers), in either of curl's spellings, `Name: value` and `Name;`.
+  Under cmd.exe a name between two `%` is a variable even when it begins with two hex digits
+  (`%CD%`, `%DATE%`), so that asks too; side-by-side URL-encoded bytes (`%C3%A9`) do not;
+- **a `curl` write on the run's allowlist.** A run starts with a list of `METHOD /path` rules
+  the person typed (none by default; then no write is ever auto-allowed). `-X` with `POST`,
+  `PUT`, `PATCH` or `DELETE` is allowed only when the list is not empty and a rule has that
+  method and that path: exact, or by prefix when the rule ends in `/*`. The path compared is
+  the one typed, which is what curl sends, and it must equal the WHATWG parser's `pathname`:
+  a `%`, a `;`, a backslash, `//` or a dot segment asks. (The parser resolves
+  `/x/%2e%2e/a` to `/a`; curl 7.88 in the agent image sends it as typed. An independent
+  review found the first version comparing the resolved form.) A `_method` parameter in the
+  URL or the body asks, and so does a method-override header, on any request: frameworks
+  read those as the real method. `-X` must be in upper case (curl sends it as typed), and
+  `--retry` with a write asks. One body at most,
+  through `-d`/`--data` (a leading `@`, which reads a file, asks) or `--data-raw`, up to 4,096
+  characters; `--data-binary`, `--data-urlencode`, `-F`, `-T` and `--json` are on no list.
+  `-I` with a write asks, and so does `-X` given twice. A rule is a path on the in-scope
+  origin only: the URL check is unchanged. Limits: a prefix rule allows every path under it,
+  and a rule says nothing about the body, so what a listed write changes is the person's
+  judgement when they list it; the executor's instructions (one write per hypothesis,
+  harmless values, never delete) are a prompt, not a control;
 - **`nmap`** to the in-scope host without NSE/file-output/aggressive flags;
-- **`nuclei`, `httpx`, `katana`** as a first stage, each in one shape: exactly one target, a URL
-  of the in-scope origin (a comma in it asks: these tools split a target on commas, and read a
-  bare name as a list file); flags from a per-tool list, each value tested (a tag or a severity
-  is a name from a fixed list, because the same flags read a file when the value names one);
-  a flag given twice asks. `nuclei` must carry `-tags` from the look-don't-touch list, the one
-  fixed `-tc` condition that selects GET-only templates, `-rl` of at most 20, `-ni` (no
-  callback server, so nothing about the target goes to a third party) and `-dr` (no redirect
-  followed off the origin). `katana` must carry `-fs fqdn`, a depth of at most 3 and a rate.
-  No list has a header, session, template-path, list-file, output-file or proxy flag, so a
-  scan is logged out and writes nothing. Limits of this rule: `katana -fs fqdn` holds the
-  host name, not the port; nuclei's GET-only condition reads what a template declares, and a
-  template with a declared GET and a raw request of another method passes it (2 of 4,473 in
-  the allowed tags, templates v10.5.3); a GET can still have an effect on a badly built
-  target, which is why the `cve` tag is not on the list;
-- pure **read filters** (`grep`/`head`/`cut`/`jq`/…) *downstream of a fetch* (reading piped stdin),
-  each with its own positive flag allowlist (unknown flag → ask, so `rg --pre`, `sort -o`,
-  `sort --compress-program`, `grep -r`/`-f` and `jq --rawfile` all ask) and no more operands than
-  it needs to read stdin, so none can name a file;
-- a read filter as the *first* stage over **one saved tool output**: OpenCode writes an output
-  that is too long to show into `…/opencode/tool-output/tool_<id>` and tells the agent the
-  path; `rg "pattern" <that path>` then runs without asking. The path must be written out in
-  full, be the last argument and the only file. What is in it is the output of a command an
-  agent on this runner already ran, so reading it sends nothing anywhere. The folder is
-  shared by every session on the runner, so on a runner used for several engagements one
-  agent could read another's saved output if it learned its random id.
+- **`nuclei`, `httpx`, `katana`** as a first stage, each in one shape: exactly one target, a plain
+  URL of the in-scope origin (scheme, host, optional port, a path of ordinary characters;
+  these tools split a target on commas, read a bare name as a list file, and probe both
+  schemes for a URL without its slashes); flags from a per-tool list, each value tested; a
+  flag given twice asks. All three must carry `-duc` (no update check: nothing goes to the
+  maker's servers). `nuclei` must carry `-t` on the vetted folder
+  `/opt/bugxhunter/nuclei-readonly` or one of its four subfolders, `-rl` of at most 20, `-ni`
+  (no callback server), `-dr` (no redirect followed) and `-no-stdin`. `katana` must carry
+  `-fs fqdn`, a depth of at most 3, a rate and `-dr`: `-fs` filters the links it follows, not
+  redirects, and without `-dr` it fetched a 302's target on another host. `httpx` must carry
+  `-no-stdin`. No list has a tag, header, session, template-condition, list-file,
+  output-file or proxy flag.
+  The vetted folder exists because selecting by tag was not safe. The first version of this
+  rule allowed `-tags` from a look-don't-touch list with nuclei's own GET-only condition. An
+  independent review then showed that fourteen `exposure` templates send a token found on
+  the target to its vendor's API through a raw request the condition does not see, that
+  tags are ORed (so 207 `cve` and 27 `intrusive` templates ran), and that `-tags` reads a
+  file when one in the working folder has the tag's name. `docker/nuclei-readonly.py` now
+  builds the folder at image build, as root, keeping a template only when its text shows
+  every request is a plain GET to `{{BaseURL}}` or `{{RootURL}}`, and refusing any it does
+  not recognise. Limits: the test reads the template's text, not what nuclei does with it;
+  `katana -fs fqdn` holds the host name, not the port; `katana` has no flag to ignore stdin;
+  a GET can still have an effect on a badly built target;
 
 Everything else **asks** and the human reads the real command. A small **deny floor**
 (`commandHazard`, wrapper-aware: it unwraps `sudo`/`env`/`bash -c` first) hard-blocks shapes that
@@ -179,6 +201,13 @@ You never *lose* protection by staying in Monitor; Enforce only adds the network
   fresh hypothesis. It is a prompt, nothing more: the step it leads to goes through the same gate
   and the same scope, and a path shown this way is ruled on by `recon-verify` and held to the
   same code rules as a path from the chain pass.
+- **Two accounts.** A second session for a target is kept, sealed and handed to a run exactly as
+  the first: its own pairing code, its own record, its own two files (`cookies-b.txt`,
+  `headers-b.txt`) in the run's folder. The gate lets `curl` read either account's files and
+  asks when one command names both. A second capture that carries the same login as the first
+  (the same `Authorization` value, or the same cookies by name and value) is refused, because
+  a comparison between two copies of one account would report every object as readable by
+  "the other user".
 - **A captured session is a credential, and is handled as one.**
   - *Getting it in.* `POST /api/capture/session` is the one API route that needs no sign-in. It
     needs a pairing code instead: 24 random bytes, issued to a signed-in person for one target,

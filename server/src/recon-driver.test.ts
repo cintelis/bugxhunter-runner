@@ -79,6 +79,7 @@ describe("the scanner first pass", () => {
     expect(scanTarget("http://quantum-local:8765/app")).toBe("http://quantum-local:8765/");
     expect(buildReconKickoff({ objective: "o", scope: "http://t", env: ENV })).not.toContain("FIRST PASS");
     expect(buildReconKickoff({ objective: "o", scope: "http://t", env: ENV, scan: false })).not.toContain("nuclei");
+    expect(buildReconKickoff({ objective: "o", scope: "http://t", env: ENV, scan: true })).toContain("-t /opt/bugxhunter/nuclei-readonly -s low,medium,high,critical");
   });
 });
 
@@ -197,5 +198,16 @@ describe("driveRecon — the loop", () => {
     };
     await driveRecon({ ...base, runner });
     expect(decisions).toEqual(["allow", "ask"]);
+  });
+});
+
+describe("a run's write allowlist in the kickoff", () => {
+  it("lists the rules, and is absent when there are none", () => {
+    const writes = [{ method: "POST", path: "/carts/check_domain", prefix: false }, { method: "PUT", path: "/api/profile/", prefix: true }];
+    const k = buildReconKickoff({ objective: "o", scope: "http://t", env: ENV, writes });
+    expect(k).toContain("WRITES ALLOWED FOR THIS RUN");
+    expect(k).toContain("- POST /carts/check_domain\n- PUT /api/profile/* (and every path under it)");
+    expect(buildReconKickoff({ objective: "o", scope: "http://t", env: ENV, writes: [] })).not.toContain("WRITES ALLOWED");
+    expect(buildReconKickoff({ objective: "o", scope: "http://t", env: ENV })).not.toContain("TWO ACCOUNTS");
   });
 });

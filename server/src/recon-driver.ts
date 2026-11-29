@@ -24,7 +24,7 @@ import {
   type EnvFidelity, type ReconHarness, type RouteSignals, type GateContext,
   type ReconRecall, type ReconSessionUse, type PriorFinding, type ReconRetest, type ReconLead,
 } from "./recon.js";
-import { NUCLEI_READ_ONLY } from "./recon.js";
+import { NUCLEI_TEMPLATES, writeRuleText, type WriteRule } from "./recon.js";
 import { readQuotes, type Proof } from "./recon-evidence.js";
 import { MAX_COMPONENTS, componentKey, parseComponents, type LookupResult, type ReconComponent, type ReconKnownVuln } from "./recon-cve.js";
 
@@ -281,7 +281,7 @@ export interface ReconDriverOptions {
   /** What earlier runs verified on this target, if anything is remembered and the run is to use it. */
   prior?: ReconRecall;
   /** A logged-in session the person captured for this target, as files curl can read. */
-  session?: Pick<ReconSessionUse, "cookieFile" | "headerFile" | "capturedAt">;
+  session?: Pick<ReconSessionUse, "cookieFile" | "headerFile" | "capturedAt" | "second">;
   /** Called when the chain pass starts, and again each time it records a path. */
   onChainPass?: (chains: readonly ReconChain[]) => void;
   /**
@@ -303,6 +303,8 @@ export interface ReconDriverOptions {
   lookupVulns?: (components: readonly ReconComponent[]) => Promise<LookupResult>;
   /** Start with the scanner first pass (httpx, katana, nuclei in the gate's read-only shape). */
   scan?: boolean;
+  /** The run's write allowlist: requests that change state which the gate answers without a person. */
+  writes?: readonly WriteRule[];
   /** Called after each lookup. */
   onKnown?: (run: Pick<ReconRun, "components" | "known" | "unchecked">) => void;
 }
@@ -424,17 +426,16 @@ export function buildScanRule(scope: string): string {
   const rate = 10;
   return [
     "FIRST PASS (scanners): before your own probes, run these three commands, each exactly as written, one at a time. In this form they run at once; with any other flag, tag or target they wait for a person. They are logged out, send read-only requests and are held to a fixed rate. If a tool is not installed, skip it and say so.",
-    `1. What it runs: httpx -u "${url}" -td -title -sc -server -silent -nc`,
-    `2. What it links to: katana -u "${url}" -fs fqdn -d 2 -rl ${rate} -ct 2m -jc -kf all -silent -nc`,
-    // Measured on templates v10.5.3: 945 templates, about 2,900 requests, a little over three minutes at this rate.
-    `3. What it exposes: nuclei -u "${url}" -tags exposure,misconfig,config -s medium,high,critical -tc "${NUCLEI_READ_ONLY}" -rl 15 -ni -dr -duc -silent -nc`,
-    "The third takes three to four minutes: give that command a timeout of 600000 milliseconds, and do not treat its silence as a failure.",
+    `1. What it runs: httpx -u "${url}" -td -title -sc -server -duc -no-stdin -silent -nc`,
+    `2. What it links to: katana -u "${url}" -fs fqdn -d 2 -rl ${rate} -ct 2m -jc -kf all -dr -duc -silent -nc`,
+    `3. What it exposes: nuclei -u "${url}" -t ${NUCLEI_TEMPLATES} -s low,medium,high,critical -rl 15 -ni -dr -duc -no-stdin -silent -nc`,
+    "The third takes a minute or two: give that command a timeout of 600000 milliseconds, and do not treat its silence as a failure. If it says it found no templates, this agent image is older than the run expects: skip it and say so.",
     "A long output is saved to a file: search it there. What these report is where to look, not a finding: write a RECON-COMPONENT line for each product and version they name, a RECON-LEAD line for each endpoint or exposure worth following, and hand to recon-verify only what you then confirmed with a request of your own. Do not run a scanner again with other tags to dig deeper; follow the lead with curl.",
   ].join("\n");
 }
 
 /** Build the executor's seed prompt: scope fence + env-fidelity gate + objective. */
-export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "scope" | "env" | "prior" | "session" | "lookupVulns" | "scan">): string {
+export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "scope" | "env" | "prior" | "session" | "lookupVulns" | "scan" | "writes">): string {
   const { objective, scope, env, prior, session } = opts;
   const nonProd = env.nonProdSettings?.length ? ` Known non-production settings: ${env.nonProdSettings.join(", ")}.` : "";
   return [
@@ -445,6 +446,7 @@ export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "
     ...(opts.scan && buildScanRule(scope) ? [buildScanRule(scope)] : []),
     LEAD_RULE,
     ...(session && (session.cookieFile || session.headerFile) ? [buildSessionBlock(session)] : []),
+    ...(opts.writes?.length ? [buildWritesBlock(opts.writes)] : []),
     ...(prior && (prior.findings.length || prior.paths.length || prior.leads?.length) ? [buildPriorBlock(prior)] : []),
     `Work one hypothesis at a time with the smallest low-impact probe. Read-only probes run freely; anything that changes state pauses for human approval. When you have a candidate, hand it to the recon-verify subagent — do not promote it yourself.`,
     COMMAND_RULE,
@@ -455,10 +457,37 @@ export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
-/** How to use the captured session. The block names the files; their contents are never in a prompt. */
-export function buildSessionBlock(session: Pick<ReconSessionUse, "cookieFile" | "headerFile" | "capturedAt">): string {
-  const flags = [session.cookieFile ? `-b ${session.cookieFile}` : "", session.headerFile ? `-H @${session.headerFile}` : ""].filter(Boolean).join(" ");
+/**
+ * Two accounts: the access-control test. Most of what a bounty pays for is one user reaching
+ * another user's things, and that cannot be shown with one login.
+ */
+function buildTwoAccountsBlock(flagsA: string, flagsB: string): string {
   return [
+    "TWO ACCOUNTS (access control): the person captured two different accounts of the target for this run. Account A is the session described below. Account B is a second, separate user.",
+    `To send a request as account B, add \`${flagsB}\` in place of account A's \`${flagsA}\`. Never put both accounts' files in one command.`,
+    "Use them to test what one user can do to another's things. Work in this order: (1) as A, find requests that return or change something that belongs to A, and note the identifier in each (in the path, the query or the body): an order, a document, a profile, an invoice, a message, an upload. Write a RECON-LEAD line for each kind you find. (2) Send the same request as B, with A's identifier unchanged. (3) Send it once with no session at all. (4) Compare the three responses.",
+    "It is a candidate only when B's response (or the logged-out one) contains A's own data, or performs A's action: the same record, the same private field values. A 200 alone proves nothing: many apps answer 200 with an empty list, B's own record, or an error in the body. A 403, a 404, a redirect to login or B's own data is the control working: say so in one line and go on to the next kind of object. Do the same in the other direction (B's object as A) when A turned up nothing, and try the object kinds that are easy to forget: exports, attachments, and anything fetched by a numeric id.",
+    "When you hand a candidate to recon-verify, give all three requests and responses (as A, as B, logged out) and say which values in B's response belong to A.",
+  ].join("\n");
+}
+
+/** The run's write allowlist, for the executor: which state-changing requests run at once, and how to write them. */
+export function buildWritesBlock(writes: readonly WriteRule[]): string {
+  return [
+    "WRITES ALLOWED FOR THIS RUN: the person has said these requests, which change state, may be sent without asking each time:",
+    writes.map((w) => `- ${writeRuleText(w)}${w.prefix ? " (and every path under it)" : ""}`).join("\n"),
+    "Write one as a plain curl command: -X and the method, the URL in double quotes, and the body, if any, with -d in double quotes as a form (name=value&name=value). A JSON body cannot be written in that form because of its inner quotes: send it anyway and it waits for the person's approval. Every other request that changes state still waits for a person, and so does a path with an encoded character in it.",
+    "Being allowed is not a reason to send one. Send a write only to test a hypothesis, with the smallest harmless value, once, and say afterwards what it changed so the person can undo it. Never use a write to delete data, to change a password, an e-mail address or a payment detail, or to act on anything that is not the test accounts' own unless that is the one thing being shown, and then only on the second test account.",
+  ].join("\n");
+}
+
+/** How to use the captured session. The block names the files; their contents are never in a prompt. */
+export function buildSessionBlock(session: Pick<ReconSessionUse, "cookieFile" | "headerFile" | "capturedAt" | "second">): string {
+  const flagsOf = (s: { cookieFile?: string; headerFile?: string }) => [s.cookieFile ? `-b ${s.cookieFile}` : "", s.headerFile ? `-H @${s.headerFile}` : ""].filter(Boolean).join(" ");
+  const flags = flagsOf(session);
+  const b = session.second && (session.second.cookieFile || session.second.headerFile) ? session.second : undefined;
+  return [
+    ...(b ? [buildTwoAccountsBlock(flags, flagsOf(b))] : []),
     `LOGGED-IN SESSION: the person logged in to the target themselves and captured that session for this run (${new Date(session.capturedAt).toISOString().slice(0, 16).replace("T", " ")} UTC).`,
     `To send a request as that account, add \`${flags}\` to a curl request to the target, written exactly like that. A read in that form runs without approval like any other.`,
     "Test both ways: what answers without the session, and what this account can reach that it should not (another user's objects, functions of a higher role). A finding must say which of the two it was shown with.",
@@ -1026,7 +1055,10 @@ export async function driveRecon(opts: ReconDriverOptions): Promise<ReconRunResu
   const harness = resolveHarness(opts.harness);
   const run = new ReconRun(harness);
   const { host: scopeHost, port: scopePort } = originOf(opts.scope);
-  const gate = (p: ReconPermission) => reconGateDecision(p, { scopeHost, scopePort, cookieFile: opts.session?.cookieFile, headerFile: opts.session?.headerFile });
+  const gate = (p: ReconPermission) => reconGateDecision(p, {
+    scopeHost, scopePort, cookieFile: opts.session?.cookieFile, headerFile: opts.session?.headerFile,
+    cookieFileB: opts.session?.second?.cookieFile, headerFileB: opts.session?.second?.headerFile, writes: opts.writes,
+  });
   if (opts.retest?.length) {
     const { stopped, retests } = await driveRetest(run, opts, gate);
     return { findings: run.findings, chains: run.chains, retests, leads: run.leads, components: run.components, known: run.known, chainPass: "off", rounds: run.rounds, chainRounds: 0, tokens: run.spentTokens, stopped };

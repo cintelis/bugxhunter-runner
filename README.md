@@ -458,6 +458,8 @@ and what counts as a finding. The security model is in
 | Build on earlier runs, and keep results across restarts | [Memory](#memory) |
 | Check what has been fixed | [Retest](#retest) |
 | Test behind a login, 2FA included | [Logged-in targets](#logged-in-targets) |
+| Test whether one user can reach another user's data | [Two accounts](#two-accounts) |
+| Let a run send the few writes a programme allows, without asking each time | [Write allowlist](#write-allowlist) |
 | Test several targets at once | [Concurrency mode](#concurrency-mode) |
 | Choose the models | [Recon models](#recon-models) |
 
@@ -552,28 +554,36 @@ what the target runs, `katana` for what it links to (two levels deep, two minute
 and `nuclei` for what it exposes. The kickoff gives the executor each command written out,
 and the gate answers for exactly that shape, so they run without an approval:
 
-- one target, the in-scope origin;
+- one target, the in-scope origin, written as a plain URL;
 - a request rate of at most 20 a second (the kickoff asks for 10, and 15 for `nuclei`);
-- `nuclei` only with tags that look and do not touch (`tech`, `exposure`, `misconfig`,
-  `panel`, `config` and a few like them), only templates that declare `GET` and no method
-  that writes, no callback server, no redirects followed;
-- `katana` held to the target's own host name;
+- `nuclei` only with the vetted template folder built into the agent image
+  (`/opt/bugxhunter/nuclei-readonly`), no callback server, no redirects followed;
+- `katana` held to the target's own host name, with redirects off;
+- no update check, so nothing is sent to the tools' makers;
 - no session: a scan is always logged out.
 
-Anything else waits for you as an approval card: the `cve` and `default-login` tags (many
-of those templates exploit or log in), a template of the agent's own, a list of targets, an
-output file, a header. What the scans report is where to look, not a finding: products and
-versions go to the [known vulnerabilities](#known-vulnerabilities) lookup, endpoints and
-exposures become [leads](#leads), and only what the executor then confirms with a request
-of its own goes to the verifier.
+Anything else waits for you as an approval card: the stock template folders, a tag, a
+template of the agent's own, a list of targets, an output file, a header. What the scans
+report is where to look, not a finding: products and versions go to the
+[known vulnerabilities](#known-vulnerabilities) lookup, endpoints and exposures become
+[leads](#leads), and only what the executor then confirms with a request of its own goes to
+the verifier.
 
-The `nuclei` pass in the kickoff is the `exposure`, `misconfig` and `config` tags at medium
-severity and above: on templates v10.5.3 that is 945 templates and about 2,900 requests, a
-little over three minutes, and every request in a measured run was a GET. The read-only
-filter is nuclei's own, on what a template declares: across all the allowed tags it left 2
-templates out of 4,473 that also carry a raw request with another method.
-A retest does not scan. Set `RECON_SCAN=off` to start runs without the first pass, and use
-it on the lean agent image, which does not carry the scanners.
+**Why a folder and not tags.** A tag is not a promise. Among the templates tagged `exposure`
+are fourteen that take a token found on the target and try it against its vendor's API
+(GitHub, Slack, Stripe and others), and tags are ORed, so `-tags exposure` also runs
+templates that are tagged `cve` or `default-login` as well. An independent review found
+both. So `docker/nuclei-readonly.py` builds the folder at image build, as root, from the
+`exposures`, `misconfiguration`, `technologies` and `exposed-panels` templates, and keeps one
+only when its text shows that every request is a plain `GET` to a path on the target: no raw
+request, body or payload, no other host, no login or host header, no attack tag. It refuses
+what it does not recognise. On templates v10.5.3 it keeps 3,863 and leaves out 615. The
+kickoff runs those of low severity and above: 662 at medium and above sent 782 requests,
+every one a `GET`, in 50 seconds in a measured run.
+
+A retest does not scan. Set `RECON_SCAN=off` to start runs without the first pass. An agent
+image from before this version has no vetted folder: `nuclei` then finds no templates and
+the executor moves on. The lean image has no scanners at all.
 
 ### Known vulnerabilities
 
@@ -673,6 +683,71 @@ logged out, or forget the session, in the same dialog.
 
 Use a test account. The agent's container can read those files while a run is going, and a
 `GET` sent as a logged-in user can do more than one sent as a stranger.
+
+### Two accounts
+
+Most of what a bounty programme pays for is one user reaching another user's things, and
+that cannot be shown with one login. Once a session is held for a target, the start dialog
+offers *capture a second account*. It works as the first capture does, with its own pairing
+code:
+
+1. Log in to the target as a **different** account in another browser profile, so the first
+   account stays logged in (logging out in the same profile ends the first session on most
+   sites). Install the extension in that profile too.
+2. Paste the second code there and send.
+
+A second capture of the same login is refused: with two copies of one account every
+comparison would say "B can read A's data". The check is on the `Authorization` value, or
+the cookies by name and value, so two separate logins of the *same* user in two profiles
+are not told apart: use two users.
+
+With two accounts held, the run is given both and told how to test access control: find a
+request that returns or changes something of account A's, send the same request as B with
+A's identifier unchanged, send it once logged out, and compare. It is a candidate only when
+B's response carries A's own data; a 200 with an empty list or B's own record is the control
+working. The verifier gets all three requests and responses.
+
+The second session is stored and handed over exactly as the first is: sealed with the vault,
+written as its own two files for one run, removed when it ends. The gate lets `curl` read
+either account's files, never both in one command.
+
+### Write allowlist
+
+A run sends reads. Anything that changes state waits for you as an approval card. That is
+right for a target you know nothing about, and it is also why a run could not test what
+needs a write: adding to a cart, saving a profile, the second half of most access-control
+bugs.
+
+The start dialog has a box for the writes this run may send without asking, one a line:
+
+```
+POST /cart/check
+PUT /api/profile/*
+```
+
+A line is a method (`POST`, `PUT`, `PATCH`, `DELETE`) and a path. A `*` after a slash at the
+end covers every path under it (`/api/profile/*`; `/api/pro*` is refused, because it would
+also cover `/api/protected`). Up to 20 lines; a line that is not a rule stops the run from starting
+and is named. The gate then answers for a `curl` with that method to that path on the
+in-scope origin, with at most one body (`-d` or `--data-raw`, 4,096 characters, never read
+from a file). Everything else that changes state still asks, and so does:
+
+- a path with an encoded character, a `;`, a doubled slash or a dot segment, which a server
+  may read as a different path from the one the rule names;
+- a request that asks the server to treat it as another method: a `_method` parameter in the
+  URL or the body, or an `X-HTTP-Method-Override` header. Without this a `POST /cart` rule
+  would also have been a `DELETE /cart` on Rails, Laravel and others;
+- a write with `--retry`: a write is sent once;
+- a JSON body. Its inner quotes cannot be written in the one plain form the gate reads, so
+  the request goes to an approval card. Form bodies (`name=value&name=value`) run at once.
+
+The executor is told the list, and told that being allowed is not a reason to send: one
+write per hypothesis, the smallest harmless value, and a line afterwards saying what it
+changed. The run panel shows the list. A retest and a batch take no list.
+
+Put a path on the list only where the programme's rules allow the request and the change is
+harmless on your own test accounts. `POST /*` allows every POST to the target: that is for a
+staging copy you own, not for someone's production site.
 
 ### Concurrency mode
 

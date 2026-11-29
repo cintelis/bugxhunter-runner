@@ -277,7 +277,13 @@ export interface ReconState {
   /** Retest mode: one outcome per finding re-checked so far. */
   retests?: ReconRetest[];
   /** The captured logged-in session the run was given, if any (counts only, never values). */
-  session?: { capturedAt: number; cookies: number; authorization: boolean; headers?: string[] };
+  session?: {
+    capturedAt: number; cookies: number; authorization: boolean; headers?: string[];
+    /** The second account the run was given for access-control tests, if any. */
+    second?: { capturedAt: number; cookies: number; authorization: boolean };
+  };
+  /** The run's write allowlist as typed ("POST /cart/check", "PUT /api/profile/*"): state-changing requests the gate answers without a person. */
+  writes?: string[];
   /** What earlier runs on this target had verified, when the run started from it. */
   memory?: { runs: number; findings: number; paths: number; lastRun: number };
   /**
