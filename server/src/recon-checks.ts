@@ -15,10 +15,10 @@
  *
  * Pure and in memory.
  */
-import { classifyCommand, commandStages } from "./recon.js";
+import { BROWSER, classifyCommand, commandStages } from "./recon.js";
 
-export type CheckKind = "open-redirect" | "reflected-input" | "cors-credentials" | "missing-header" | "cookie-flag" | "cross-account";
-export const CHECK_KINDS: readonly CheckKind[] = ["open-redirect", "reflected-input", "cors-credentials", "missing-header", "cookie-flag", "cross-account"];
+export type CheckKind = "open-redirect" | "reflected-input" | "script-execution" | "cors-credentials" | "missing-header" | "cookie-flag" | "cross-account";
+export const CHECK_KINDS: readonly CheckKind[] = ["open-redirect", "reflected-input", "script-execution", "cors-credentials", "missing-header", "cookie-flag", "cross-account"];
 
 /** What the verifier claims, in the one shape the checks read. */
 export interface CheckClaim {
@@ -177,11 +177,48 @@ function exchanges(log: readonly Exchange[], ctx: CheckContext): Seen[] {
   return out;
 }
 
+/** A page the run loaded in the browser (bxh-browser), with the dialogs it reported. */
+interface PageLoad { url: URL; carried: string; dialogs: string[] }
+
+/**
+ * The run's browser loads, newest first: one bxh-browser command, in the form the gate allows
+ * by itself, no pipe. The dialogs are read from the DIALOGS section of the tool's own report,
+ * which comes before anything the page can write more than one line of.
+ */
+function pageLoads(log: readonly Exchange[], ctx: CheckContext): PageLoad[] {
+  const out: PageLoad[] = [];
+  if (!ctx.scopeHost) return out;
+  for (let i = log.length - 1; i >= 0; i--) {
+    const stages = commandStages(log[i].command);
+    if (stages?.length !== 1 || stages[0][0] !== BROWSER || classifyCommand(log[i].command, ctx) !== "allow") continue;
+    let url: URL | undefined;
+    for (const a of stages[0].slice(1)) { if (/^https?:\/\//i.test(a)) { try { url = new URL(a); } catch { /* not this one */ } } }
+    if (!url) continue;
+    const lines = log[i].output.replace(/\r\n/g, "\n").split("\n");
+    const at = lines.findIndex((l) => /^DIALOGS \(\d+\)/.test(l));
+    const dialogs: string[] = [];
+    for (let k = at + 1; at >= 0 && k < lines.length && lines[k].startsWith("  "); k++) dialogs.push(lines[k].trim());
+    let decoded = url.href;
+    try { decoded = decodeURIComponent(url.href); } catch { /* a stray %: the written form is all there is */ }
+    out.push({ url, carried: `${url.href}\n${decoded}`, dialogs });
+  }
+  return out;
+}
+
 /** Hold one claim to the run's exchanges. */
 export function runCheck(claim: CheckClaim, log: readonly Exchange[], ctx: CheckContext = {}): CheckResult {
-  const all = exchanges(log, ctx);
   const value = (claim.value ?? "").trim();
   const kind = claim.kind;
+  if (kind === "script-execution") {
+    // A marker of the tester's own, plain enough to be found exactly and long enough not to be there by chance.
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(value)) return notShown(kind, "the check needs the marker that was put in the dialog: 6 to 64 letters, digits, - or _");
+    const loads = pageLoads(log, ctx).filter((p) => p.carried.includes(value));
+    if (!loads.length) return notShown(kind, `no page was loaded in the browser (one bxh-browser command, no pipe) with "${value}" in its URL`);
+    const hit = loads.find((p) => p.dialogs.some((d) => d.includes(value)));
+    if (hit) return confirmed(kind, `a browser that loaded ${short(`${hit.url.origin}${hit.url.pathname}`, 100)} opened a dialog carrying the marker, so the injected script ran in that page`);
+    return notShown(kind, "the browser loaded a page with that marker in its URL and no dialog carried it: the input was not run in that page");
+  }
+  const all = exchanges(log, ctx);
   if (kind === "cross-account" && !ctx.cookieFileB && !ctx.headerFileB) return notShown(kind, "this run was given one account: a second is needed to show one user reaching another's data");
   if (!all.length) return notShown(kind, "no plain curl request to the target (one command, no pipe) is in this run's record");
 

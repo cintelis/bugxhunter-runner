@@ -212,7 +212,7 @@ async function main() {
       if (r) r.status = p.response.status;
       if (p.type === "Document" && p.frameId === mainFrame) status = p.response.status;
     } else if (method === "Page.javascriptDialogOpening") {
-      dialogs.push(`${p.type}: ${clip(String(p.message ?? ""), 300)}`);
+      dialogs.push(`${p.type}: ${clip(String(p.message ?? "").replace(/\s+/g, " "), 300)}`);
       S("Page.handleJavaScriptDialog", { accept: false }).catch(() => {});
     } else if (method === "Runtime.consoleAPICalled") {
       if (logs.length < 40) logs.push(`${p.type}: ${clip((p.args ?? []).map((a) => a.value ?? a.description ?? "").join(" "), 300)}`);
@@ -240,8 +240,10 @@ async function main() {
   const out = [];
   out.push(`PAGE ${args.url}`);
   out.push(`status: ${status || "none"}${nav.errorText ? ` (${nav.errorText})` : ""}`);
-  out.push(`final URL: ${finalUrl}`);
-  out.push(`title: ${clip(String(title), 200)}`);
+  // One line each, whatever the page put in them: a title with a line break could otherwise imitate the sections below.
+  const oneLine = (s) => String(s).replace(/\s+/g, " ");
+  out.push(`final URL: ${oneLine(finalUrl)}`);
+  out.push(`title: ${clip(oneLine(title), 200)}`);
   out.push(`sent as: ${cookies.length || extra.length ? `the captured session (${cookies.length} cookie${cookies.length === 1 ? "" : "s"}, ${extra.length} header${extra.length === 1 ? "" : "s"})` : "logged out"}`);
   out.push("", `DIALOGS (${dialogs.length})${dialogs.length ? "" : ": none opened"}`, ...dialogs.map((d) => `  ${d}`));
   out.push("", `BLOCKED (${blocked.length})${blocked.length ? ": the page tried these and they were not sent" : ": nothing"}`, ...blocked.slice(0, 40).map((b) => `  ${b}`));

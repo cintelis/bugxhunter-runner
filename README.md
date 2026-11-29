@@ -553,7 +553,7 @@ budget for it. The start dialog has a checkbox to leave the chain pass out of a 
 ### Confirmation checks
 
 The verifier is a model. The [evidence check](#the-evidence-check) proves that the text it
-quotes was really returned; it cannot prove the text means what the verifier says. For six
+quotes was really returned; it cannot prove the text means what the verifier says. For seven
 kinds of weakness the meaning is mechanical, so the program tests them itself, on what this
 run's shell commands really sent and received (read from the agent's event stream, never
 from anything a model wrote):
@@ -562,6 +562,7 @@ from anything a model wrote):
 |---|---|
 | Open redirect | a request that carried the supplied URL got a 3xx whose `Location` is on that URL's host, and that host is not the target |
 | Reflected input | a request that carried the supplied string (it must contain `<`, `>` or a quote) got an HTML response with the string in it unencoded |
+| Script execution | a page loaded with [the browser](#the-browser) had the tester's marker in its URL and opened a dialog carrying that marker |
 | CORS with credentials | a request that sent a foreign `Origin` got that origin back in `Access-Control-Allow-Origin` with `Access-Control-Allow-Credentials: true` |
 | Missing header | a 2xx response with its headers in the record lacks the named security header |
 | Cookie flag | a `Set-Cookie` for the named cookie lacks `HttpOnly`, `Secure` or `SameSite` |
