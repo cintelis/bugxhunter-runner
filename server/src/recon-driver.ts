@@ -309,6 +309,8 @@ export interface ReconDriverOptions {
   writes?: readonly WriteRule[];
   /** Tell the executor about the headless browser (bxh-browser in the agent image). */
   browser?: boolean;
+  /** The person owns or runs the target: tell the executor about Metasploit checks through bxh-msf. */
+  owned?: boolean;
   /** The agent's shell is a POSIX one: a listed write may then carry a JSON body in single quotes. */
   posixShell?: boolean;
   /** Called after each lookup. */
@@ -453,8 +455,20 @@ export function buildBrowserRule(session?: Pick<ReconSessionUse, "cookieFile" | 
   ].join("\n");
 }
 
+/**
+ * Owned-target mode: Metasploit, through bxh-msf. Every check and run waits for the person, and
+ * the runner aims each one at this run's target whatever the command says.
+ */
+export const OWNED_RULE = [
+  "OWNED TARGET (Metasploit): the person owns or runs this target and has allowed Metasploit modules against it, each one with their approval. The command is bxh-msf:",
+  "- bxh-msf search \"cve:2021-44228\" (or a product name) and bxh-msf info exploit multi/http/some_module read Metasploit's own catalogue: they run at once and send nothing to the target.",
+  "- bxh-msf check exploit multi/http/some_module NAME=value … asks the module whether the target is vulnerable without exploiting it. Prefer it: a check that says Vulnerable or Appears is evidence; Safe or Unknown is not proof of safety.",
+  "- bxh-msf run auxiliary scanner/http/some_module NAME=value … runs a module, and bxh-msf result <uuid> reads what it did. Use run for an exploit only when a check cannot settle it, and say first, in one line, what it will do to the target.",
+  "Each check and run waits for the person's approval, so ask for one at a time and only where a lookup line or a probe of yours points to it. The target, its port and SSL are set by the runner from this run's scope: do not set RHOSTS, RPORT or VHOST. Never start a session, a payload that connects back, or anything that changes the target's data unless that is the one thing being shown. Hand what a check or a run shows to recon-verify with the command and its output.",
+].join("\n");
+
 /** Build the executor's seed prompt: scope fence + env-fidelity gate + objective. */
-export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "scope" | "env" | "prior" | "session" | "lookupVulns" | "scan" | "writes" | "browser" | "posixShell">): string {
+export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "scope" | "env" | "prior" | "session" | "lookupVulns" | "scan" | "writes" | "browser" | "posixShell" | "owned">): string {
   const { objective, scope, env, prior, session } = opts;
   const nonProd = env.nonProdSettings?.length ? ` Known non-production settings: ${env.nonProdSettings.join(", ")}.` : "";
   return [
@@ -464,6 +478,7 @@ export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "
     ...(opts.lookupVulns ? [COMPONENT_RULE] : []),
     ...(opts.scan && buildScanRule(scope) ? [buildScanRule(scope)] : []),
     ...(opts.browser ? [buildBrowserRule(session)] : []),
+    ...(opts.owned ? [OWNED_RULE] : []),
     LEAD_RULE,
     ...(session && (session.cookieFile || session.headerFile) ? [buildSessionBlock(session)] : []),
     ...(opts.writes?.length ? [buildWritesBlock(opts.writes, opts.posixShell)] : []),

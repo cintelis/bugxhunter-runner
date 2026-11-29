@@ -84,6 +84,21 @@ them under bash or sh; the cmd.exe cases above are what it found. The allowlist:
   and a rule says nothing about the body, so what a listed write changes is the person's
   judgement when they list it; the executor's instructions (one write per hypothesis,
   harmless values, never delete) are a prompt, not a control;
+- **`bxh-msf`** (docker/bxh-msf.mjs) as a first stage: `search` with one quoted argument of
+  letters, digits, spaces and `: . _ -`, `info` with a type and a module name, `result` with an
+  id. Those read Metasploit's catalogue and reach nothing else. `check` and `run` always ask.
+  The command holds no Metasploit token: it posts to the runner (`/msf/v1/call`, the model
+  proxy's token), and the runner (msf-mcp.ts) is the only thing that talks to Metasploit's MCP
+  server. There `msfRequest` allows the four read tools in any run, and `msf_module_check` /
+  `msf_module_execute` only when exactly one running run was started in owned-target mode. It
+  then overwrites `RHOSTS`, `RPORT` and `SSL` from that run's scope and drops `VHOST` and
+  `Proxies`, so an approved command cannot be aimed elsewhere. Session tools, post and payload
+  modules are refused. Limits: a person approving a check or a run is the control on *what* a
+  module does to the owned target, and a module's own options (a `TARGETURI`, a command to
+  run) are passed through as given; some modules take a second address in an option of their
+  own name (a callback host, a file server), which is not rewritten; the agent's shell holds
+  the proxy token, as it always has, so anything in the agent container can ask the runner
+  for a catalogue search;
 - **`bxh-browser`** as a first stage: one URL that passes the same test as a `curl` read (the
   in-scope origin with its port and scheme, no userinfo, nothing a parser could read two
   ways), `--cookies` and `--headers` only on the run's session files and one account at a

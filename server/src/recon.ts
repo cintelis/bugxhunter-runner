@@ -639,6 +639,7 @@ function stageAllow(argv: string[], isFirst: boolean, ctx: GateContext): "allow"
   if (bin === "nmap") return isFirst ? nmapAllow(args, ctx) : "ask";
   if (Object.hasOwn(SCANNERS, bin)) return isFirst ? scannerAllow(SCANNERS[bin], args, ctx) : "ask";
   if (bin === BROWSER) return isFirst ? browserAllow(args, ctx) : "ask";
+  if (bin === MSF) return isFirst ? msfAllow(args) : "ask";
   // Filters auto-allow downstream of a source (reading piped stdin). As a first stage a
   // filter reads a file, and the one file that is allowed is a saved tool output.
   if (Object.hasOwn(FILTERS, bin)) return isFirst ? savedOutputAllow(bin, args) : filterAllow(bin, args);
@@ -835,6 +836,23 @@ function nmapAllow(args: string[], ctx: GateContext): "allow" | "ask" {
     target = true;
   }
   return target ? "allow" : "ask";
+}
+
+/* ─────────────── Metasploit, through the runner ─────────────── */
+
+/**
+ * docker/bxh-msf.mjs: the agent's way to the person's Metasploit, through the runner. Reading
+ * Metasploit's catalogue (search, info) and a run's result run by themselves: they send nothing
+ * to the target. `check` and `run` are never answered here, so each one is the person's to approve.
+ */
+export const MSF = "bxh-msf";
+function msfAllow(args: string[]): "allow" | "ask" {
+  const [verb, ...rest] = args;
+  const plain = (a: string) => /^[A-Za-z0-9_./:-]{1,200}$/.test(a);
+  if (verb === "search") return rest.length === 1 && /^[A-Za-z0-9_.:\- ]{1,120}$/.test(rest[0]) ? "allow" : "ask";
+  if (verb === "info") return rest.length === 2 && (rest[0] === "exploit" || rest[0] === "auxiliary") && plain(rest[1]) ? "allow" : "ask";
+  if (verb === "result") return rest.length === 1 && /^[A-Za-z0-9]{8,64}$/.test(rest[0]) ? "allow" : "ask";
+  return "ask";
 }
 
 /* ─────────────── the browser ─────────────── */
@@ -1087,7 +1105,7 @@ export function commandHazard(command: string): string | null {
 export const SENSITIVE_ENV = [
   "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK", "AWS_WEB_IDENTITY_TOKEN_FILE", "GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN",
   "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "SCX_API", "SCX_API_KEY", "OPENROUTER_API_KEY", "NVIDIA_API_KEY",
-  "AZURE_CLIENT_SECRET", "GCP_SERVICE_ACCOUNT", "OPEN_RUNNER_SECRET", "GITHUB_CLIENT_SECRET", "TURNSTILE_SECRET_KEY",
+  "AZURE_CLIENT_SECRET", "GCP_SERVICE_ACCOUNT", "OPEN_RUNNER_SECRET", "GITHUB_CLIENT_SECRET", "TURNSTILE_SECRET_KEY", "MSF_MCP_TOKEN",
 ];
 
 /** A copy of `env` with the operator's secrets stripped — the structural anti-exfil

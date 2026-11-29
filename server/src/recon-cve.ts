@@ -19,6 +19,7 @@
 import type { ReconComponent, ReconKnownVuln } from "../../shared/agent.js";
 
 import { addExploitInfo, nvdExploitRefs, osvExploitRefs } from "./recon-exploits.js";
+import { modulesForCves, msfClient, type MsfClient } from "./msf-mcp.js";
 export type { ReconComponent, ReconKnownVuln };
 
 /** OSV ecosystems a component line may name, by the lower-case word the executor writes. */
@@ -144,7 +145,7 @@ export interface LookupResult {
  */
 export async function lookupKnownVulns(
   components: readonly ReconComponent[],
-  deps: { fetch?: Fetch; wait?: (ms: number) => Promise<void> } = {},
+  deps: { fetch?: Fetch; wait?: (ms: number) => Promise<void>; msf?: Pick<MsfClient, "call"> | null } = {},
 ): Promise<LookupResult> {
   const fetchImpl = deps.fetch ?? (fetch as unknown as Fetch);
   const wait = deps.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -174,7 +175,15 @@ export async function lookupKnownVulns(
   }
   // What is known about each one being exploited, from CISA KEV and EPSS. Only the CVE ids are sent.
   const intel = await addExploitInfo(vulns.slice(0, MAX_PER_LOOKUP), { fetch: fetchImpl as never }).catch(() => ({ vulns: vulns.slice(0, MAX_PER_LOOKUP), unavailable: ["CISA KEV", "EPSS"] }));
-  return { vulns: intel.vulns, unchecked, ...(intel.unavailable.length ? { exploitSourcesDown: intel.unavailable } : {}) };
+  // Which Metasploit modules exist for each, from the person's own Metasploit when one is set up. Only the CVE id is asked.
+  const msf = deps.msf === undefined ? msfClient() : deps.msf ?? undefined;
+  const mods = await modulesForCves(intel.vulns.map((v) => v.id.toUpperCase()), msf);
+  if (mods.down) intel.unavailable.push("Metasploit");
+  const out = intel.vulns.map((v) => {
+    const m = mods.found.get(v.id.toUpperCase());
+    return m ? { ...v, exploit: { ...(v.exploit ?? {}), metasploit: m } } : v;
+  });
+  return { vulns: out, unchecked, ...(intel.unavailable.length ? { exploitSourcesDown: intel.unavailable } : {}) };
 }
 
 /** Is the live lookup on? Off with RECON_CVE_LOOKUP=off (an air-gapped runner, or a rule against outside calls). */

@@ -288,6 +288,11 @@ export interface ReconState {
     /** The second account the run was given for access-control tests, if any. */
     second?: { capturedAt: number; cookies: number; authorization: boolean };
   };
+  /**
+   * The person said they own or run this target: the agent was offered Metasploit module checks
+   * and runs against it, each one waiting for the person's approval.
+   */
+  owned?: boolean;
   /** The run's write allowlist as typed ("POST /cart/check", "PUT /api/profile/*"): state-changing requests the gate answers without a person. */
   writes?: string[];
   /** What earlier runs on this target had verified, when the run started from it. */
@@ -372,7 +377,19 @@ export interface ReconKnownVuln {
     epss?: number;
     /** References the databases tag as an exploit or a proof of concept. Shown, never fetched. */
     references?: string[];
+    /** Metasploit modules for this CVE, from the person's own Metasploit (server/src/msf-mcp.ts). */
+    metasploit?: ReconMsfModule[];
   };
+}
+
+/** A Metasploit module that exists for a CVE: found by a search of Metasploit's own catalogue. */
+export interface ReconMsfModule {
+  /** As Metasploit names it, e.g. exploit/multi/http/log4shell_header_injection. */
+  fullname: string;
+  type: "exploit" | "auxiliary";
+  name: string;
+  /** Metasploit's own judgement of how reliable it is: manual, low, average, normal, good, great, excellent. */
+  rank?: string;
 }
 
 /** Something the executor noticed and did not get to at once (server/src/recon.ts). */

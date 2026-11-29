@@ -26,6 +26,7 @@ import type { PendingRequests, ReconBatchApproval, ReconState, SessionSummary, S
 import { mountAuth, authRequired, issueSession } from "./auth.js";
 import { permissionGone } from "./errors.js";
 import { cveLookupEnabled, lookupKnownVulns } from "./recon-cve.js";
+import { msfClient, msfConfig, msfRequest } from "./msf-mcp.js";
 import { audit, followOpencode, LOG_DIR } from "./audit.js";
 import { saveAttachments, type Attachment } from "./attachments.js";
 import * as vault from "./vault.js";
@@ -43,8 +44,7 @@ import { createWorkspace, deleteWorkspace, listFiles, listWorkspaces, saveUpload
 import * as github from "./github.js";
 import { browserEnabled, parseReconHarness, parseWriteRules, scanEnabled, setAnthropicAvailable } from "./recon.js";
 import {
-  EXECUTOR_AGENT, inRunningRecon, parseEnvFidelity, reconState, startRecon, stopRecon, type ReconBackend,
-} from "./recon-run.js";
+  EXECUTOR_AGENT, inRunningRecon, parseEnvFidelity, reconState, startRecon, stopRecon, type ReconBackend, ownedRunTarget } from "./recon-run.js";
 
 // Keys, the proxy token and the provider clients live in providers.ts, which
 // also scrubs every secret from the environment before OpenCode is spawned.
@@ -104,6 +104,34 @@ for (const p of Object.values(PROVIDERS)) {
     }
   });
 }
+
+/**
+ * Metasploit for the agent (docker/bxh-msf.mjs), next to the model proxy and with the same
+ * token. The agent never holds Metasploit's own token: the runner calls Metasploit's MCP server
+ * (msf-mcp.ts) and decides what may reach it. A check or a module run goes only to the target of
+ * a running owned-target run, set here from that run; the gate made the person approve the
+ * command that asked for it. Every call is in the audit log.
+ */
+app.post("/msf/v1/call", express.json({ limit: "64kb" }), async (req, res) => {
+  if (!proxyTokenOk(PROVIDERS.scx, req.headers, PROXY_TOKEN)) return res.status(401).json({ error: { message: "bad proxy token" } });
+  const client = msfClient();
+  if (!client) return res.status(503).json({ error: { message: "Metasploit is not set up for this runner (MSF_MCP_URL and MSF_MCP_TOKEN)." } });
+  const b = (req.body ?? {}) as { tool?: unknown; arguments?: unknown };
+  const ask = msfRequest(b.tool, b.arguments, ownedRunTarget());
+  if (!ask.ok) {
+    audit("msf.refused", { tool: String(b.tool ?? "").slice(0, 60), why: ask.why });
+    return res.status(ask.status).json({ error: { message: ask.why } });
+  }
+  audit("msf.call", { tool: ask.tool, args: ask.args });
+  try {
+    const r = await client.call(ask.tool, ask.args, ask.tool === "msf_module_check" || ask.tool === "msf_module_execute" ? 600_000 : 60_000);
+    audit("msf.result", { tool: ask.tool, ok: r.ok, text: r.text.slice(0, 2000) });
+    res.json({ ok: r.ok, result: r.value });
+  } catch (e) {
+    audit("msf.error", { tool: ask.tool, error: String((e as Error).message ?? e) });
+    res.status(502).json({ error: { message: String((e as Error).message ?? e) } });
+  }
+});
 
 /**
  * DNS-rebinding guard. A malicious page can point a hostname it controls at
@@ -823,7 +851,7 @@ app.post("/api/agent/recon", async (req, res) => {
     const b = (req.body ?? {}) as {
       sessionID?: string; directory?: string; scope?: string; objective?: string; env?: unknown;
       authorised?: boolean; maxRounds?: number; budgetTokens?: number; chainPass?: unknown; useMemory?: boolean; useSession?: boolean; mode?: string;
-      writes?: unknown;
+      writes?: unknown; owned?: boolean;
     };
     if (!b.sessionID) return res.status(400).json({ error: { message: "sessionID required" } });
     if (b.authorised !== true) return res.status(400).json({ error: { message: "Confirm that you are authorised to test this target." } });
@@ -847,6 +875,8 @@ interface ReconLaunch {
   useMemory?: boolean; useSession?: boolean; mode?: string;
   /** The write allowlist, one rule a line or an array of rules. */
   writes?: unknown;
+  /** The person owns or runs the target: offer Metasploit checks and runs (each one approved). */
+  owned?: boolean;
 }
 
 /**
@@ -864,11 +894,15 @@ async function launchRecon(directory: string, sessionID: string, b: ReconLaunch,
   const writes = parseWriteRules(b.writes);
   if (writes.bad.length) throw httpError(400, `Not a write rule: "${writes.bad[0]}". Write one a line as a method and a path, for example "POST /cart/check" or "PUT /api/profile/*".`);
   if (writes.rules.length && retest) throw httpError(400, "A retest sends only what earlier runs sent: leave the write allowlist empty.");
+  const owned = b.owned === true;
+  if (owned && retest) throw httpError(400, "A retest re-checks what earlier runs found: owned-target mode is for a run that explores.");
+  if (owned && !msfConfig()) throw httpError(400, "Owned-target mode offers Metasploit, which is not set up for this runner (MSF_MCP_URL and MSF_MCP_TOKEN in its environment).");
   const session = b.useSession === false ? undefined : reconSession.materialise(scope, directory);
   return startRecon({
     session,
     writes: writes.rules,
     browser: browserEnabled(),
+    owned,
     // Known to be a POSIX shell only for the agent container: a remote agent (the Docker one) whose project
     // folder is a POSIX path. A local agent runs in this machine's own shell, which is not ours to know.
     posixShell: Boolean(REMOTE_URL) && directory.startsWith("/"),

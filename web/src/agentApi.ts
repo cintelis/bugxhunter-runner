@@ -215,6 +215,8 @@ export async function reconStart(body: {
   useSession?: boolean;
   /** The write allowlist, one rule a line: state-changing requests the run may send without asking. */
   writes?: string;
+  /** The person owns or runs the target: offer Metasploit checks and runs, each one approved. */
+  owned?: boolean;
   /** "retest": re-check what is remembered about the target instead of exploring it. */
   mode?: "retest";
 }): Promise<ReconState> {
