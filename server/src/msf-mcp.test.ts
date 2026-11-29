@@ -1,12 +1,10 @@
 import { describe, expect, it } from "vitest";
 import http from "node:http";
-import { MsfClient, modulesForCves, msfConfig, msfRequest, readMcpBody, readModules, toolResult } from "./msf-mcp.js";
+import { MsfClient, clearGrants, grantMsf, modulesForCves, msfConfig, noteStarted, ownedHostRefusal, parseMsfCommand, readMcpBody, readModules, startedHere, takeGrant, targetArgs, toolResult } from "./msf-mcp.js";
 import { lookupKnownVulns } from "./recon-cve.js";
 import { exploitNote } from "./recon-exploits.js";
 import { classifyCommand } from "./recon.js";
 import { buildReconKickoff } from "./recon-driver.js";
-// @ts-expect-error -- a .mjs outside the server's sources, with no types of its own
-import { readCommand } from "../../docker/bxh-msf.mjs";
 
 const SEARCH = { metadata: { total_items: 3 }, data: [
   { name: "Log4Shell HTTP Scanner", type: "auxiliary", fullname: "auxiliary/scanner/http/log4shell_scanner", rank: "normal" },
@@ -121,56 +119,95 @@ describe("which modules exist for a CVE", () => {
   });
 });
 
-describe("what the agent may ask Metasploit for", () => {
-  const OWNED = { host: "app.staging.example.com", port: "8443", ssl: true };
+describe("what the agent may ask Metasploit for (after an independent review)", () => {
+  const parse = (...argv: string[]) => parseMsfCommand(argv);
+  const why = (...argv: string[]) => { const r = parse(...argv); return r.ok ? "ALLOWED" : r.why; };
 
-  it("reads the catalogue in any run", () => {
-    expect(msfRequest("msf_search_modules", { query: "cve:2021-44228" }, undefined)).toEqual({ ok: true, tool: "msf_search_modules", args: { query: "cve:2021-44228" } });
-    expect(msfRequest("msf_module_info", { type: "exploit", name: "multi/http/x" }, undefined).ok).toBe(true);
+  it("reads the catalogue from the command line it was given", () => {
+    expect(parse("search", "cve:2021-44228")).toEqual({ ok: true, cmd: { kind: "read", tool: "msf_search_modules", args: { query: "cve:2021-44228", limit: 20 } } });
+    expect(parse("info", "exploit", "multi/http/log4shell_header_injection")).toMatchObject({ ok: true, cmd: { kind: "read", tool: "msf_module_info" } });
+    expect(parse("result", "0123456789abcdef01234567")).toMatchObject({ ok: true, cmd: { kind: "read", tool: "msf_module_results" } });
+    for (const bad of [[], ["search"], ["search", "a", "b"], ["search", "a;b"], ["info", "post", "multi/gather/env"], ["sessions", "list"], ["result", "../x"]]) expect(parseMsfCommand(bad).ok, bad.join(" ")).toBe(false);
+    expect(parseMsfCommand("search x").ok).toBe(false);
+    expect(parseMsfCommand(["search", 5]).ok).toBe(false);
   });
 
-  it("offers a check or a run only in an owned-target run, and aims it at that run's target whatever was asked", () => {
-    expect(msfRequest("msf_module_check", { type: "exploit", name: "multi/http/x", options: {} }, undefined)).toMatchObject({ ok: false, status: 403 });
-    const r = msfRequest("msf_module_check", { type: "exploit", name: "multi/http/x", options: { RHOSTS: "victim.example.org", rport: 22, VHOST: "other", Proxies: "socks5:evil:1", TARGETURI: "/app" } }, OWNED);
-    expect(r).toEqual({ ok: true, tool: "msf_module_check", args: { type: "exploit", name: "multi/http/x", options: { TARGETURI: "/app", RHOSTS: "app.staging.example.com", RPORT: 8443, SSL: true } } });
-    expect(msfRequest("msf_module_execute", { type: "auxiliary", name: "scanner/http/http_version" }, OWNED)).toMatchObject({ ok: true, args: { options: { RHOSTS: "app.staging.example.com" } } });
+  it("a check may name an exploit or a scanner; a run may name a scanner only", () => {
+    expect(parse("check", "exploit", "multi/http/apache_normalize_path_rce", "TARGETURI=/cgi-bin")).toEqual({ ok: true, cmd: { kind: "target", tool: "msf_module_check", type: "exploit", module: "multi/http/apache_normalize_path_rce", options: { TARGETURI: "/cgi-bin" } } });
+    expect(parse("run", "auxiliary", "scanner/http/http_version").ok).toBe(true);
+    expect(why("run", "exploit", "multi/http/apache_normalize_path_rce")).toContain("only a scanner");          // no exploit is ever run
+    expect(why("run", "auxiliary", "admin/http/tomcat_administration")).toContain("only a scanner");
+    expect(why("check", "auxiliary", "gather/search_email_collector")).toContain("only scanners");               // a module that ignores the target
+    for (const m of ["server/capture/http_ntlm", "dos/http/slowloris", "spoof/dns/bailiwicked_domain", "fuzzers/http/http_form_field", "analyze/crack_linux"]) expect(why("check", "auxiliary", m), m).toContain("not offered");
+    for (const m of ["multi/handler", "linux/local/sudo_baron_samedit", "windows/browser/ms10_002_aurora", "windows/fileformat/adobe_pdf_embedded_exe"]) expect(why("check", "exploit", m), m).toContain("not offered");
+    for (const m of ["exploit/multi/http/x", "post/multi/gather/env", "a/../b", "a b", "single", "a//b"]) expect(parse("check", "exploit", m).ok, m).toBe(false);
   });
 
-  it("refuses sessions, payloads, post modules, odd names and nested options", () => {
-    for (const tool of ["msf_session_write", "msf_session_stop", "msf_session_read", "msf_credential_info", "msf_loot_info", "anything", ""]) expect(msfRequest(tool, {}, OWNED)).toMatchObject({ ok: false, status: 403 });
-    expect(msfRequest("msf_module_execute", { type: "post", name: "multi/gather/env" }, OWNED)).toMatchObject({ ok: false, status: 400 });
-    expect(msfRequest("msf_module_execute", { type: "payload", name: "x/y" }, OWNED)).toMatchObject({ ok: false, status: 400 });
-    expect(msfRequest("msf_module_check", { type: "exploit", name: "a b; c" }, OWNED)).toMatchObject({ ok: false, status: 400 });
-    expect(msfRequest("msf_module_check", { type: "exploit", name: "multi/http/x", options: { A: { b: 1 } } }, OWNED)).toMatchObject({ ok: false, status: 400 });
-    const proto = msfRequest("msf_module_check", { type: "exploit", name: "multi/http/x", options: JSON.parse('{"__proto__":"x","constructor":"y","a b":"z"}') }, OWNED);
-    expect(proto).toMatchObject({ ok: false, status: 400 });
-    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  it("offers a short list of options and refuses every other, saying which", () => {
+    expect(parse("check", "exploit", "multi/http/x", "targeturi=/app", "USERNAME=admin", "Password=p=1")).toMatchObject({ ok: true, cmd: { options: { TARGETURI: "/app", USERNAME: "admin", PASSWORD: "p=1" } } });
+    // Each of these was passed straight through before the review.
+    for (const opt of ["RHOSTS=victim.example.org", "rhost=10.0.0.5", "RPORT=22", "VHOST=other", "SSL=true", "Proxies=socks5:evil:1", "PAYLOAD=cmd/unix/reverse_bash", "LHOST=203.0.113.9", "LPORT=4444",
+      "DisablePayloadHandler=true", "AutoRunScript=multi_console_command", "InitialAutoRunScript=x", "SESSION=1", "SRVHOST=0.0.0.0", "SRVPORT=8080", "URIPATH=/x", "FETCH_SRVHOST=x", "BOUNCEHOST=10.0.0.1",
+      "DOMAIN=example.org", "NS=10.0.0.53", "URL=http://other.example/", "TARGETHOST=other", "SMBHOST=10.0.0.9", "RELAY_TARGETS=10.0.0.0/24", "CHOST=10.0.0.3", "USER_FILE=/etc/passwd", "PASS_FILE=/x",
+      "RFILE=/etc/shadow", "FILENAME=x.pdf", "HttpRawHeaders=/etc/passwd", "DB_ALL_CREDS=true", "CMD=id", "THREADS=50", "__proto__=x", "ResourceScript=/x"]) {
+      expect(why("check", "exploit", "multi/http/x", opt), opt).toContain("is not offered");
+    }
+    expect(why("check", "exploit", "multi/http/x", "TARGETURI=file:/etc/passwd")).toContain("not a plain value");   // Metasploit reads file: from its own disk
+    expect(why("check", "exploit", "multi/http/x", "COOKIE= file:/etc/passwd")).toContain("not a plain value");
+    expect(why("check", "exploit", "multi/http/x", "TARGETURI=/a", "targeturi=/b")).toContain("given twice");
+    expect(why("check", "exploit", "multi/http/x", "novalue")).toContain("NAME=value");
+  });
+
+  it("sends the person's options and the run's target, and nothing else", () => {
+    const r = parse("check", "exploit", "multi/http/x", "TARGETURI=/app");
+    if (!r.ok || r.cmd.kind !== "target") throw new Error("expected a target command");
+    expect(targetArgs(r.cmd, { host: "app.staging.example.com", port: "8443", ssl: true })).toEqual({ type: "exploit", name: "multi/http/x", options: { TARGETURI: "/app", RHOSTS: "app.staging.example.com", RPORT: 8443, SSL: true } });
+    const s = parse("run", "auxiliary", "scanner/http/http_version");
+    if (!s.ok || s.cmd.kind !== "target") throw new Error("expected a target command");
+    expect(targetArgs(s.cmd, { host: "203.0.113.10", port: "80", ssl: false }).options).toEqual({ RHOSTS: "203.0.113.10", RPORT: 80, SSL: false, THREADS: 1 });
+  });
+
+  it("an approval is for one command line, once, for a short time, and carries its run's target", () => {
+    clearGrants();
+    const T = { host: "[2001:db8::7]", port: "8443", ssl: true };
+    const argv = ["check", "exploit", "multi/http/x", "TARGETURI=/app"];
+    expect(takeGrant(argv)).toBeUndefined();                                         // nothing was approved: the proxy token alone starts nothing
+    grantMsf(argv, T, 1_000);
+    expect(takeGrant(["check", "exploit", "multi/http/x", "TARGETURI=/other"], 2_000)).toBeUndefined();   // another command line
+    expect(takeGrant(["check", "exploit", "multi/http/x"], 2_000)).toBeUndefined();
+    expect(takeGrant(argv, 2_000)).toEqual({ host: "2001:db8::7", port: "8443", ssl: true });               // brackets off for Metasploit
+    expect(takeGrant(argv, 2_000)).toBeUndefined();                                                         // once
+    grantMsf(argv, T, 1_000);
+    expect(takeGrant(argv, 1_000 + 5 * 60_000)).toBeUndefined();                                            // expired
+    noteStarted({ uuid: "0123456789abcdef01234567" });
+    expect(startedHere("0123456789abcdef01234567")).toBe(true);
+    expect(startedHere("ffffffffffffffffffffffff")).toBe(false);                                            // someone else's run in the same Metasploit
+  });
+
+  it("refuses owned-target mode where Metasploit would read the name as its own machine", () => {
+    for (const h of ["localhost", "app.localhost", "127.0.0.1", "127.8.8.8", "0.0.0.0", "::1", "[::1]", "runner", "db", undefined, ""]) expect(ownedHostRefusal(h), String(h)).toBeTruthy();
+    for (const h of ["app.staging.example.com", "host.docker.internal", "10.0.0.5", "203.0.113.10", "2001:db8::7"]) expect(ownedHostRefusal(h), h).toBeUndefined();
   });
 });
 
 describe("the agent's command and the gate", () => {
   const G = { scopeHost: "app.staging.example.com", scopePort: "8443" };
 
-  it("turns the command line into a request", () => {
-    expect(readCommand(["search", "cve:2021-44228"])).toEqual({ tool: "msf_search_modules", arguments: { query: "cve:2021-44228", limit: 20 } });
-    expect(readCommand(["check", "exploit", "multi/http/x", "TARGETURI=/app", "A=b=c"])).toEqual({ tool: "msf_module_check", arguments: { type: "exploit", name: "multi/http/x", options: { TARGETURI: "/app", A: "b=c" } } });
-    expect(readCommand(["run", "auxiliary", "scanner/http/http_version"]).tool).toBe("msf_module_execute");
-    for (const bad of [[], ["search"], ["check", "post", "x/y"], ["check", "exploit", "a b"], ["run", "exploit", "x/y", "novalue"], ["sessions"]]) expect(() => readCommand(bad)).toThrow();
-  });
-
   it("lets reading the catalogue run, and makes a person approve every check and run", () => {
     expect(classifyCommand('bxh-msf search "cve:2021-44228"', G)).toBe("allow");
     expect(classifyCommand("bxh-msf info exploit multi/http/log4shell_header_injection", G)).toBe("allow");
     expect(classifyCommand("bxh-msf result 0123456789abcdef01234567", G)).toBe("allow");
-    for (const c of ["bxh-msf check exploit multi/http/x", "bxh-msf run auxiliary scanner/http/http_version", "bxh-msf run exploit multi/http/x TARGETURI=/app",
+    for (const c of ["bxh-msf check exploit multi/http/x", "bxh-msf run auxiliary scanner/http/http_version", "bxh-msf check exploit multi/http/x TARGETURI=/app",
       'bxh-msf search "a" "b"', "bxh-msf info post multi/gather/env", "bxh-msf sessions", "bxh-msf", 'curl -s "https://app.staging.example.com:8443/" | bxh-msf search x']) {
       expect(classifyCommand(c, G), c).toBe("ask");
     }
   });
 
-  it("is in the kickoff only for an owned-target run", () => {
+  it("is in the kickoff only for an owned-target run, and names what may be asked", () => {
     const env = { kind: "staging" as const, divergences: "none" };
-    expect(buildReconKickoff({ objective: "o", scope: "https://app.staging.example.com:8443", env, owned: true })).toContain("OWNED TARGET (Metasploit)");
+    const k = buildReconKickoff({ objective: "o", scope: "https://app.staging.example.com:8443", env, owned: true });
+    expect(k).toContain("OWNED TARGET (Metasploit)");
+    expect(k).toContain("Only scanners can be run");
     expect(buildReconKickoff({ objective: "o", scope: "https://app.staging.example.com:8443", env })).not.toContain("bxh-msf");
   });
 });

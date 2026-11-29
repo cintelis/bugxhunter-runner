@@ -311,7 +311,7 @@ export async function startProxy(scope, cert, onBlocked, lookup = (name) => dns.
     if (!address && first.inScope && pinned) address = pinned;
     if (!address) {
       try { address = (await lookup(host.replace(/\.+$/, ""))).address; } catch { try { res.writeHead(502); res.end(); } catch { /* gone */ } return; }
-      if (first.inScope) pinned = address;
+      if (first.inScope) pinned ||= address; // the first answer, whichever request got it
     }
     const d = proxyDecide({ method: req.method, scheme, host, port, address }, scope);
     if (!d.allow) { onBlocked({ method: req.method, url: shown, why: d.why }); return refuse(res, d.why); }

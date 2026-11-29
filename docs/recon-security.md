@@ -87,18 +87,33 @@ them under bash or sh; the cmd.exe cases above are what it found. The allowlist:
 - **`bxh-msf`** (docker/bxh-msf.mjs) as a first stage: `search` with one quoted argument of
   letters, digits, spaces and `: . _ -`, `info` with a type and a module name, `result` with an
   id. Those read Metasploit's catalogue and reach nothing else. `check` and `run` always ask.
-  The command holds no Metasploit token: it posts to the runner (`/msf/v1/call`, the model
-  proxy's token), and the runner (msf-mcp.ts) is the only thing that talks to Metasploit's MCP
-  server. There `msfRequest` allows the four read tools in any run, and `msf_module_check` /
-  `msf_module_execute` only when exactly one running run was started in owned-target mode. It
-  then overwrites `RHOSTS`, `RPORT` and `SSL` from that run's scope and drops `VHOST` and
-  `Proxies`, so an approved command cannot be aimed elsewhere. Session tools, post and payload
-  modules are refused. Limits: a person approving a check or a run is the control on *what* a
-  module does to the owned target, and a module's own options (a `TARGETURI`, a command to
-  run) are passed through as given; some modules take a second address in an option of their
-  own name (a callback host, a file server), which is not rewritten; the agent's shell holds
-  the proxy token, as it always has, so anything in the agent container can ask the runner
-  for a catalogue search;
+  The command holds no Metasploit token and decides nothing: it posts the words it was run
+  with to the runner (`/msf/v1/call`, the model proxy's token), and the runner (msf-mcp.ts)
+  reads them with `parseMsfCommand` and is the only thing that talks to Metasploit.
+  - **A grant, not a token, starts a module.** When a person approves a waiting permission
+    that a running owned-target run raised, and its command is one `bxh-msf check|run …`
+    stage, the approval route records that argv with the run's target for five minutes
+    (`grantMsf`). The route sends a check or a run only by taking a grant with the same argv
+    (`takeGrant`), once. A request from any other process, session or run finds no grant.
+  - **What can be asked.** `check`: `exploit/*` and `auxiliary/scanner/*`. `run`:
+    `auxiliary/scanner/*` only, so no exploit runs and no payload or session exists. Refused
+    by family: server, dos, fuzzers, spoof, sniffer, analyze, fileformat, `*/local/*`,
+    `*/browser/*`, `multi/handler` and the like. Options are a twelve-name allowlist; any
+    other name, a repeated name or a `file:` value is refused with the reason, never dropped.
+    The runner then adds `RHOSTS`, `RPORT`, `SSL` (and `THREADS=1` for a scan) from the run's
+    scope. `result` reads only ids of scans this runner started.
+  - **Where.** Owned-target mode is refused for `localhost`, loopback and bare host names:
+    Metasploit resolves the name itself, on its own machine. The runner's own address is
+    refused as a scope in any mode.
+  An independent review of the first version confirmed: the route accepted a module run from
+  anything holding the proxy token while an owned-target run was going; `PAYLOAD`, `LHOST`,
+  `AutoRunScript`, `SRVHOST`, `*_FILE`, `DB_ALL_CREDS` and module-specific target options
+  went through; Metasploit picked a payload by default; modules that ignore `RHOSTS` and
+  listener families were accepted; a `localhost` scope aimed at Metasploit's own container.
+  Limits now: a scanner's allowed options still shape what it sends to the owned target, and
+  the person's approval is the control on that; the approval card shows the command, not the
+  target the runner adds (it is the run's own); a grant made by an approval is usable for
+  five minutes by any process in the agent container that sends the same words;
 - **`bxh-browser`** as a first stage: one URL that passes the same test as a `curl` read (the
   in-scope origin with its port and scheme, no userinfo, nothing a parser could read two
   ways), `--cookies` and `--headers` only on the run's session files and one account at a

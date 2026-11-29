@@ -779,27 +779,43 @@ Metasploit*. In such a run the executor is told about a command, `bxh-msf`:
 
 | Command | What it does | Who approves |
 |---|---|---|
-| `bxh-msf search "…"`, `bxh-msf info <type> <module>`, `bxh-msf result <uuid>` | reads Metasploit's catalogue, or the result of a run | runs by itself, in any run |
-| `bxh-msf check <type> <module> [NAME=value …]` | asks the module whether the target is vulnerable, without exploiting it | you, each time |
-| `bxh-msf run <type> <module> [NAME=value …]` | runs the module | you, each time |
+| `bxh-msf search "…"`, `bxh-msf info <type> <module>`, `bxh-msf result <id>` | reads Metasploit's catalogue, or the result of a scan this runner started | runs by itself, in any run |
+| `bxh-msf check exploit\|auxiliary <module> [NAME=value …]` | asks the module whether the target is vulnerable, without exploiting it | you, each time |
+| `bxh-msf run auxiliary scanner/<module> [NAME=value …]` | runs a scanner | you, each time |
 
-Three things hold whatever the agent writes:
+What holds whatever the agent writes:
 
-- **You approve each check and run.** The gate never answers for either.
-- **It can only be aimed at the run's own target.** The runner sets the host, port and SSL from
-  the run's scope and drops any the agent gave, with `VHOST` and `Proxies`. Outside an
-  owned-target run the runner refuses a check or a run outright; with two such runs going at
-  once it refuses too, because it could not tell which one asked.
-- **Sessions are not offered.** No session tool, no post-exploitation module, no payload
-  module: only exploit and auxiliary modules.
+- **Your approval is for one command line, once.** When you approve a `check` or a `run` in an
+  owned-target run, the runner notes that exact command line for five minutes. The command
+  then hands the runner the words it was run with, and the runner sends a module to
+  Metasploit only when they match an approval that has not been used. Nothing else in the
+  agent's container can start a module, with or without the proxy token.
+- **No exploit is ever run.** A `check` may name an exploit or a scanner. A `run` may name a
+  scanner only. So there is no payload, no callback and no session. Modules that listen,
+  flood, spoof, need a session or write files are refused by family.
+- **The target is the run's own.** The runner adds the host, port and SSL from the run's scope.
+- **Options are a short list, and the rest are refused, not dropped:** `TARGETURI`, `TARGET`,
+  `ACTION`, `USERNAME`, `PASSWORD`, `HttpUsername`, `HttpPassword`, `COOKIE`, `VERBOSE`,
+  `HttpClientTimeout`, `ConnectTimeout`, `UserAgent`. Anything else (another host, a payload,
+  a callback address, a file) stops the command with a line saying which, so what you
+  approved is what is sent. A value starting with `file:` is refused: Metasploit would read
+  it from its own disk.
+- **Not `localhost`.** Metasploit runs somewhere else and reads the target's name for itself,
+  so a run at `localhost`, a loopback address or a bare name cannot be started in this mode.
 
 Metasploit has its own switch on top: its server refuses checks and runs unless it was
 started with `MSF_MCP_DANGEROUS_ACTIONS=true`. Turn that on for a test of a target you own
-and off again afterwards. Every call the runner makes for the agent, and every refusal, is in
-the audit log (`msf.call`, `msf.result`, `msf.refused`).
+and off again afterwards. Every call the runner makes for the agent, every approval it noted
+and every refusal is in the audit log (`msf.granted`, `msf.call`, `msf.result`, `msf.refused`).
 
-Not for a bug bounty target or anyone else's system: running exploit modules is outside what
-programmes allow. A check that says *Vulnerable* or *Appears* is evidence. *Safe* or
+An independent review of the first version (v0.18.0 and v0.18.1) found it unsafe: a module
+request was not tied to an approval, options such as a payload and a callback address went
+through as written, Metasploit chose a payload when none was named, and a `localhost` target
+aimed modules at Metasploit's own machine. The rules above are the answer to it. Use
+owned-target mode from v0.18.2 on.
+
+Not for a bug bounty target or anyone else's system: running Metasploit modules is outside
+what programmes allow. A check that says *Vulnerable* or *Appears* is evidence. *Safe* or
 *Unknown* is not proof of safety, and many modules have no check at all.
 
 ### Leads
