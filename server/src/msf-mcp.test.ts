@@ -83,7 +83,7 @@ describe("which modules exist for a CVE", () => {
 
   it("joins the lookup: the module is on the vulnerability, in the executor's line, and Metasploit down is said", async () => {
     const nvd = { vulnerabilities: [{ cve: { id: "CVE-2021-44228", descriptions: [{ lang: "en", value: "JNDI" }], metrics: {} } }] };
-    const fetchImpl = async (url: string) => ({ ok: true, status: 200, json: async () => (url.includes("nvd.nist.gov") ? nvd : {}) });
+    const fetchImpl = async (url: string) => ({ ok: true, status: 200, json: async () => (new URL(url).hostname === "services.nvd.nist.gov" ? nvd : {}) });
     const s = fakeServer();
     const r = await lookupKnownVulns([{ name: "log4j", version: "2.14.1" }], { fetch: fetchImpl as never, wait: async () => {}, msf: new MsfClient({ url: "http://m/", token: "good" }, s.fetchImpl) });
     expect(r.vulns[0].exploit?.metasploit?.map((m) => m.fullname)).toEqual(["auxiliary/scanner/http/log4shell_scanner", "exploit/multi/http/log4shell_header_injection"]);
@@ -116,6 +116,9 @@ describe("what the agent may ask Metasploit for", () => {
     expect(msfRequest("msf_module_execute", { type: "payload", name: "x/y" }, OWNED)).toMatchObject({ ok: false, status: 400 });
     expect(msfRequest("msf_module_check", { type: "exploit", name: "a b; c" }, OWNED)).toMatchObject({ ok: false, status: 400 });
     expect(msfRequest("msf_module_check", { type: "exploit", name: "multi/http/x", options: { A: { b: 1 } } }, OWNED)).toMatchObject({ ok: false, status: 400 });
+    const proto = msfRequest("msf_module_check", { type: "exploit", name: "multi/http/x", options: JSON.parse('{"__proto__":"x","constructor":"y","a b":"z"}') }, OWNED);
+    expect(proto).toMatchObject({ ok: false, status: 400 });
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 });
 

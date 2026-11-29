@@ -161,12 +161,14 @@ export function msfRequest(tool: unknown, args: unknown, owned: OwnedTarget | un
   if (typeof mod !== "string" || !/^[A-Za-z0-9_./-]{1,200}$/.test(mod)) return { ok: false, status: 400, why: "name the module as Metasploit does, e.g. multi/http/apache_normalize_path_rce" };
   if (type !== "exploit" && type !== "auxiliary") return { ok: false, status: 400, why: "only exploit and auxiliary modules are offered" };
   const given = a.options && typeof a.options === "object" && !Array.isArray(a.options) ? (a.options as Record<string, unknown>) : {};
-  const options: Record<string, unknown> = {};
+  // No prototype, and names as Metasploit writes its options: a key such as __proto__ is a name, not a way in.
+  const options: Record<string, unknown> = Object.create(null);
   for (const [k, v] of Object.entries(given)) {
+    if (!/^[A-Za-z][A-Za-z0-9_:.-]{0,127}$/.test(k)) return { ok: false, status: 400, why: "an option's name is letters, digits and _ : . -" };
     if (AIM_OPTIONS.has(k.toLowerCase())) continue; // the run decides where a module points
     if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") return { ok: false, status: 400, why: `option ${k} must be a plain value` };
     options[k] = v;
   }
   Object.assign(options, { RHOSTS: owned.host, RPORT: Number(owned.port), SSL: owned.ssl });
-  return { ok: true, tool: name, args: { type, name: mod, options } };
+  return { ok: true, tool: name, args: { type, name: mod, options: { ...options } } };
 }
