@@ -90,32 +90,41 @@ them under bash or sh; the cmd.exe cases above are what it found. The allowlist:
   time, `--wait` up to 15 seconds, `--show` from a fixed list, any other flag asks. The rest
   of the promise is the tool's (docker/bxh-browser.mjs, root-owned in the image), and the
   page it loads is treated as hostile:
-  - every target the browser starts is attached before it runs a line (`Target.setAutoAttach`
-    with `waitForDebuggerOnStart`, on the browser and on every frame): a frame, in whatever
-    process, gets the same request filter and guard; a dedicated worker gets the guard; a
-    service worker, a shared worker or a second page is never resumed, and is closed;
-  - the filter lets through `GET` and `HEAD` only, refuses a top-frame navigation off the
-    given URL's origin, and refuses a request to an internal address that is not the target;
-  - WebSocket, WebTransport, WebRTC, SharedWorker and service-worker registration are removed
-    by a script that runs before any of the page's, and a socket that opens anyway ends the run;
-  - downloads are denied, and the browser's home, config, cache and temp folders are its
-    throwaway profile;
-  - the session's headers are added only to the top frame's own requests to the target;
+  - **the rule is enforced outside the browser.** Chromium runs with `--proxy-server` set to a
+    proxy inside the tool (loopback included, QUIC and WebRTC's own UDP off), so every byte
+    it sends goes through `proxyDecide`: `GET` and `HEAD` only, no `Upgrade`, and no address
+    that is internal unless it is the target's own origin. The proxy resolves each name
+    itself and connects to the address it judged. An `https` tunnel is terminated at the
+    proxy with a key generated for the run (the browser is told to trust that one key with
+    `--ignore-certificate-errors-spki-list`), so the requests inside it are judged too;
+    upstream certificates are verified, except the target's own. If the tool dies, the proxy
+    dies with it and the browser has no route at all;
+  - inside the browser, as a second layer and to say what happened: the DevTools `Fetch`
+    filter (which also keeps the top frame on the target and adds the session's headers to
+    the top frame's own requests only), a guard script that removes the socket APIs, targets
+    attached before they run (service workers, shared workers and popups never resume),
+    downloads denied, a throwaway profile as home, config, cache and temp;
   - the browser is started under a shell that kills it and removes its profile when the
-    tool's end of a pipe closes, so no way of ending the tool leaves a browser running;
-  - the page is read from an isolated world, each page-made value is printed on one line,
-    and the report is printed on every exit path, with blocked writes first.
-  An independent review of the first version confirmed, with a logging server: a page that
-  broke `JSON.stringify` or `document.title` crashed the tool and its later `POST` was sent by
-  the orphaned browser; SIGTERM did the same; a cross-site frame, a service worker, a shared
-  worker and a WebSocket were not filtered; a page wrote `~/Downloads/pwn.txt`. All were
-  re-run against this version in a container with no capabilities and no network: no write
-  arrived and no process was left. Limits: subresource reads go to whatever public hosts the
-  page names; the socket guard is a script, not a network block; Chromium runs with
-  `--no-sandbox` inside the agent container, so the container is the only boundary between
-  a hostile page and the agent's files, the session files of the run included; the debugging
-  port is on loopback, where another process in the container could reach it while a page
-  is loading;
+    tool's end of a pipe closes;
+  - the page is read from an isolated world, each page-made value is printed on one line
+    with control characters removed, blocked writes are counted by place and never dropped,
+    and the report is printed on every exit path.
+  Two independent reviews found the earlier, browser-only versions wanting. The first
+  confirmed a crash that left an unfiltered browser, and unfiltered cross-site frames,
+  service and shared workers, WebSockets and downloads. The second confirmed that a frame
+  which has had its own process and then navigates into another sent credentialed `POST`s
+  with nothing reported, that `WebSocketStream` in a worker sent 200 frames, that a
+  speculation-rules prefetch and a trailing-dot name reached internal addresses, and that
+  2,000 junk entries hid a blocked write. All of their pages were re-run against the proxy
+  version in a container with no capabilities and no network: nothing but `GET` and `HEAD`
+  to permitted addresses arrived, also after `kill -9` of the tool mid-load. Limits: the
+  proxy version has not had its own independent review; subresource reads go to whatever
+  public hosts the page names; Chromium runs with `--no-sandbox` inside the agent
+  container, so the container is the only boundary between a hostile page and the agent's
+  files, the session files of the run included; the debugging port and the proxy port are
+  on loopback, where another process in the container could reach them while a page loads;
+  if both the tool and its watchdog shell are killed at once the browser lives on, with no
+  network, until the container reaps it;
 - **`nmap`** to the in-scope host without NSE/file-output/aggressive flags;
 - **`nuclei`, `httpx`, `katana`** as a first stage, each in one shape: exactly one target, a plain
   URL of the in-scope origin (scheme, host, optional port, a path of ordinary characters;

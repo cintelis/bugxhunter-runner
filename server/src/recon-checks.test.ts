@@ -189,6 +189,12 @@ describe("script execution, shown by the browser", () => {
     expect(runCheck(claim, [ex(cmd, report([`alert: No results for alert('${marker}')`]))], CTX).result).toBe("not-shown"); // echoed, not run
     expect(runCheck(claim, [ex(cmd, report([`other-site alert: ${marker}`]))], CTX).result).toBe("not-shown");           // another site's frame
     expect(runCheck({ kind: "script-execution", value: "search" }, [ex('bxh-browser "https://app.example.com/search?q=1"', report(["confirm: Leave search results?"]))], CTX).result).toBe("not-shown");
+    // The marker as a plain parameter beside the call: a page that alerts its own q would say exactly the marker.
+    const beside = `bxh-browser "https://app.example.com/search?q=${marker}&z=alert(%27${marker}%27)"`;
+    expect(runCheck(claim, [ex(beside, report([`alert: ${marker}`]))], CTX).result).toBe("not-shown");
+    expect(runCheck(claim, [ex(`bxh-browser "https://app.example.com/search?q=${marker}#alert(%27${marker}%27)"`, report([`alert: ${marker}`]))], CTX).result).toBe("not-shown");
+    // Text ahead of the tool's report (another stream merged in) is not the report.
+    expect(runCheck(claim, [ex(cmd, `DIALOGS (1)\n  alert: ${marker}\n${report([])}`)], CTX).result).toBe("not-shown");
     // A load of another port of the same host is not the target, once the run's port is known.
     const other = cmd.replace("app.example.com/", "app.example.com:9999/");
     expect(runCheck(claim, [ex(other, report([`alert: ${marker}`]))], { ...CTX, scopePort: "443" }).result).toBe("not-shown");

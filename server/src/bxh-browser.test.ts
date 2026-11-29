@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 // The tool is a plain script built into the agent image: its pure parts are imported from there.
 // @ts-expect-error -- a .mjs outside the server's sources, with no types of its own
-import { decide, GUARD, isInternalHost, oneLine, readArgs, readHeaders, readJar, summariseBlocked, targetPolicy } from "../../docker/bxh-browser.mjs";
+import { BlockedLog, decide, GUARD, isBrowserOwn, isInternalHost, oneLine, proxyDecide, readArgs, readHeaders, readJar, startProxy, summariseBlocked, targetPolicy } from "../../docker/bxh-browser.mjs";
+import http from "node:http";
+import net from "node:net";
 
 describe("bxh-browser: what a page's request is allowed to do", () => {
   const scope = "https://app.example.com";
@@ -84,5 +86,80 @@ describe("bxh-browser: what the independent review found", () => {
     expect(lines[1]).toBe("  POST https://app.example.com/t (POST is not a read) ×2");              // one line a place
     expect(lines).toHaveLength(11);
     expect(lines[10]).toBe("  … 37 more places");
+  });
+});
+
+describe("bxh-browser: the proxy, the browser's one way out (second independent review)", () => {
+  const scope = "https://app.example.com";
+  const p = (over: Record<string, unknown>) => proxyDecide({ method: "GET", scheme: "https", host: "app.example.com", port: "443", ...over }, scope);
+
+  it("lets a read through and nothing else, whoever in the browser asked", () => {
+    expect(p({})).toEqual({ allow: true, inScope: true });
+    expect(p({ method: "HEAD" }).allow).toBe(true);
+    for (const method of ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE"]) expect(p({ method })).toMatchObject({ allow: false, why: `${method} is not a read` });
+    expect(p({ upgrade: true })).toMatchObject({ allow: false, why: "a socket is not a read" });   // WebSocket, WebSocketStream: whatever the API
+    expect(p({ host: "cdn.example.net", address: "93.184.216.34" })).toEqual({ allow: true, inScope: false });
+  });
+
+  it("judges where a request would really go, not what it is called", () => {
+    const why = "an internal address that is not the target";
+    expect(p({ host: "public.example.net", address: "127.0.0.1" })).toMatchObject({ allow: false, why });       // a public name pointing inwards
+    expect(p({ host: "public.example.net", address: "10.1.2.3" })).toMatchObject({ allow: false, why });
+    expect(p({ host: "public.example.net", address: "::1" })).toMatchObject({ allow: false, why });
+    expect(p({ host: "localhost." })).toMatchObject({ allow: false, why });                                      // a trailing dot is the same name
+    for (const host of ["db.internal.", "printer.local.", "intranet.", "router.home.arpa", "kubernetes.default.svc", "db.corp", "nas.lan", "198.18.0.1", "192.0.0.8"]) expect(isInternalHost(host)).toBe(true);
+    expect(isInternalHost("example.com.")).toBe(false);
+    // The target is the target even when it is internal, on its own port and scheme only.
+    const local = (over: Record<string, unknown>) => proxyDecide({ method: "GET", scheme: "http", host: "127.0.0.1", port: "8080", address: "127.0.0.1", ...over }, "http://127.0.0.1:8080");
+    expect(local({})).toEqual({ allow: true, inScope: true });
+    expect(local({ port: "9090" }).allow).toBe(false);
+    expect(local({ scheme: "https" }).allow).toBe(false);
+  });
+
+  it("keeps a write in the list however much noise comes first, and does not blame the page for the browser's own calls", () => {
+    const log = new BlockedLog(300, 2000);
+    for (let i = 0; i < 2100; i++) log.add({ method: "GET", url: `http://127.0.0.1:8082/noise-${i}`, why: "an internal address that is not the target" });
+    log.add({ method: "POST", url: "https://app.example.com/THE-WRITE-THAT-MATTERS", why: "POST is not a read" });
+    log.add({ own: true });
+    expect(log.total).toBe(2101);
+    expect(log.writeTotal).toBe(1);
+    expect(log.dropped).toBe(1800);
+    expect(log.own).toBe(1);
+    expect(summariseBlocked(log.list())[0]).toBe("  POST https://app.example.com/THE-WRITE-THAT-MATTERS (POST is not a read)");
+    expect(isBrowserOwn("update.googleapis.com")).toBe(true);
+    expect(isBrowserOwn("redirector.gvt1.com.")).toBe(true);
+    expect(isBrowserOwn("fonts.googleapis.com")).toBe(false);
+    expect(oneLine("a\u0085b\u001b[2Kc‮d\u0000e")).toBe("a b [2Kc d e");                                    // NEL, ESC, a direction override, NUL
+    expect(GUARD).toContain("WebSocketStream");
+  });
+
+  it("enforces it on real connections: a read is forwarded, a write, a socket and another internal port are not", async () => {
+    const seen: string[] = [];
+    const target = http.createServer((req, res) => { seen.push(`${req.method} ${req.url}`); res.setHeader("Set-Cookie", ["a=1", "b=2"]); res.end("hello"); });
+    const other = http.createServer((req, res) => { seen.push(`OTHER ${req.method} ${req.url}`); res.end("x"); });
+    await new Promise<void>((r) => target.listen(0, "127.0.0.1", r));
+    await new Promise<void>((r) => other.listen(0, "127.0.0.1", r));
+    const tp = (target.address() as net.AddressInfo).port, op = (other.address() as net.AddressInfo).port;
+    const blocked: { method?: string; url?: string; why?: string }[] = [];
+    const proxy = await startProxy(`http://127.0.0.1:${tp}`, { key: "", cert: "" }, (b: { method?: string; url?: string; why?: string }) => blocked.push(b));
+    const via = (method: string, url: string, headers: Record<string, string> = {}) => new Promise<{ status: number; body: string; cookies?: string[] }>((resolve, reject) => {
+      const r = http.request({ host: "127.0.0.1", port: proxy.port, method, path: url, headers: { host: new URL(url).host, ...headers } }, (res) => {
+        let body = ""; res.on("data", (d) => { body += d; }); res.on("end", () => resolve({ status: res.statusCode ?? 0, body, cookies: res.headers["set-cookie"] }));
+      });
+      r.on("error", reject); r.end();
+    });
+    try {
+      expect(await via("GET", `http://127.0.0.1:${tp}/page?x=1`)).toEqual({ status: 200, body: "hello", cookies: ["a=1", "b=2"] });
+      expect((await via("POST", `http://127.0.0.1:${tp}/save`)).status).toBe(403);
+      expect((await via("DELETE", `http://127.0.0.1:${tp}/account`)).status).toBe(403);
+      expect((await via("GET", `http://127.0.0.1:${op}/internal`)).status).toBe(403);
+      expect((await via("GET", `http://localhost.:${op}/internal`)).status).toBe(403);
+      await expect(via("GET", `http://127.0.0.1:${tp}/ws`, { Connection: "Upgrade", Upgrade: "websocket" })).rejects.toThrow();   // the socket is closed, not answered
+      expect(seen).toEqual(["GET /page?x=1"]);
+      expect(blocked.map((b) => `${b.method} ${b.why}`)).toEqual(["POST POST is not a read", "DELETE DELETE is not a read",
+        "GET an internal address that is not the target", "GET an internal address that is not the target", "SOCKET a socket is not a read"]);
+    } finally {
+      proxy.close(); target.close(); other.close();
+    }
   });
 });

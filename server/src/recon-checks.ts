@@ -197,7 +197,9 @@ function pageLoads(log: readonly Exchange[], ctx: CheckContext): PageLoad[] {
     for (const a of stages[0].slice(1)) { if (/^https?:\/\//i.test(a)) { try { url = new URL(a); } catch { /* not this one */ } } }
     if (!url) continue;
     const lines = log[i].output.replace(/\r\n/g, "\n").split("\n");
-    const at = lines.findIndex((l) => /^DIALOGS \(\d+\)/.test(l));
+    // The tool's report and nothing before it: its first line is PAGE, and the DIALOGS block follows the few header lines.
+    if (!lines[0]?.startsWith("PAGE ")) continue;
+    const at = lines.slice(0, 12).findIndex((l) => /^DIALOGS \(\d+\)/.test(l));
     const dialogs: string[] = [];
     // A dialog from another site's frame is printed as "other-site alert: …" and says nothing about the target.
     for (let k = at + 1; at >= 0 && k < lines.length && lines[k].startsWith("  "); k++) dialogs.push(lines[k].slice(2));
@@ -218,8 +220,12 @@ export function runCheck(claim: CheckClaim, log: readonly Exchange[], ctx: Check
     // The URL must carry the marker as the argument of a dialog call it supplies, and the dialog must say the
     // marker and nothing else. A page that shows its own alert around a search term ("No results for X") then
     // does not count, nor does a page that merely echoes the parameter into an alert of its own.
-    const call = new RegExp(`(?:alert|confirm|prompt)\\s*(?:\\(|\`)\\s*["'\`]?${value}["'\`]?\\s*(?:\\)|\`)`);
-    const loads = pageLoads(log, ctx).filter((p) => call.test(p.carried));
+    const call = new RegExp(`(?:alert|confirm|prompt)\\s*(?:\\(|\`)\\s*["'\`]?${value}["'\`]?\\s*(?:\\)|\`)`, "g");
+    // ...and the marker must be in the URL only as that argument: `?q=MARK&z=alert('MARK')` on a page that
+    // alerts its own q would otherwise pass for injection.
+    const onlyInCalls = (text: string) => { const rest = text.replace(call, ""); return rest !== text && !rest.includes(value); };
+    // The URL as the server and the page see it: decoded (the second line of what the load carried).
+    const loads = pageLoads(log, ctx).filter((p) => onlyInCalls(p.carried.split("\n")[1] ?? ""));
     if (!loads.length) return notShown(kind, `no page was loaded in the browser (one bxh-browser command, no pipe) with a dialog call carrying "${value}" in its URL, such as alert('${value}')`);
     const hit = loads.find((p) => p.dialogs.some((d) => /^(?:alert|confirm|prompt): /.test(d) && d.slice(d.indexOf(": ") + 2) === value));
     if (hit) return confirmed(kind, `a browser that loaded ${short(`${hit.url.origin}${hit.url.pathname}`, 100)} opened a dialog of the target's own page saying exactly the marker, from a dialog call that was in the URL: the injected script ran`);
