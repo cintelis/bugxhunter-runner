@@ -200,14 +200,9 @@ class Cdp {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function findBinary(name) {
-  if (name.includes("/")) return fs.existsSync(name) ? name : "";
-  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
-    const full = path.join(dir, name);
-    if (dir && fs.existsSync(full)) return full;
-  }
-  return "";
-}
+/** Where Debian and its relatives put Chromium. Fixed places: the browser to run is not something the environment gets to choose. */
+const BROWSERS = ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/lib/chromium/chromium"];
+const findBinary = () => BROWSERS.find((b) => fs.existsSync(b)) ?? "";
 
 async function main() {
   let args;
@@ -218,7 +213,7 @@ async function main() {
     if (args.cookies) cookies = readJar(fs.readFileSync(args.cookies, "utf8"));
     if (args.headers) extra = readHeaders(fs.readFileSync(args.headers, "utf8"));
   } catch (e) { process.stderr.write(`bxh-browser: could not read the session file: ${e.message}\n`); process.exit(2); }
-  const bin = findBinary(process.env.BXH_CHROMIUM || "chromium");
+  const bin = findBinary();
   if (!bin) { process.stderr.write("bxh-browser: this agent image has no browser (chromium was not found)\n"); process.exit(2); }
 
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "bxh-browser-"));
