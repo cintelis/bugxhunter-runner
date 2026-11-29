@@ -44,6 +44,20 @@ them under bash or sh; the cmd.exe cases above are what it found. The allowlist:
 - a **`curl` GET/HEAD to exactly the in-scope origin** — host **and** port checked with the WHATWG
   `URL` parser, no userinfo, no redirects (`-L`), flags from a positive allowlist (unknown flag → ask);
 - **`nmap`** to the in-scope host without NSE/file-output/aggressive flags;
+- **`nuclei`, `httpx`, `katana`** as a first stage, each in one shape: exactly one target, a URL
+  of the in-scope origin (a comma in it asks: these tools split a target on commas, and read a
+  bare name as a list file); flags from a per-tool list, each value tested (a tag or a severity
+  is a name from a fixed list, because the same flags read a file when the value names one);
+  a flag given twice asks. `nuclei` must carry `-tags` from the look-don't-touch list, the one
+  fixed `-tc` condition that selects GET-only templates, `-rl` of at most 20, `-ni` (no
+  callback server, so nothing about the target goes to a third party) and `-dr` (no redirect
+  followed off the origin). `katana` must carry `-fs fqdn`, a depth of at most 3 and a rate.
+  No list has a header, session, template-path, list-file, output-file or proxy flag, so a
+  scan is logged out and writes nothing. Limits of this rule: `katana -fs fqdn` holds the
+  host name, not the port; nuclei's GET-only condition reads what a template declares, and a
+  template with a declared GET and a raw request of another method passes it (2 of 4,473 in
+  the allowed tags, templates v10.5.3); a GET can still have an effect on a badly built
+  target, which is why the `cve` tag is not on the list;
 - pure **read filters** (`grep`/`head`/`cut`/`jq`/…) *downstream of a fetch* (reading piped stdin),
   each with its own positive flag allowlist (unknown flag → ask, so `rg --pre`, `sort -o`,
   `sort --compress-program`, `grep -r`/`-f` and `jq --rawfile` all ask) and no more operands than

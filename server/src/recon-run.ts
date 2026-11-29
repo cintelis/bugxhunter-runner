@@ -335,6 +335,8 @@ export interface ReconStart {
   onFinished?: (state: ReconState) => void;
   /** Looks up known vulnerabilities for fingerprinted components (recon-cve.ts). Absent: the lookup is off. */
   lookupVulns?: (components: readonly ReconComponent[]) => Promise<LookupResult>;
+  /** Start with the scanner first pass. Not on a retest, which re-checks what is known. */
+  scan?: boolean;
   /** Keeps the finished run for later ones, and says whether it could. */
   remember?: (state: ReconState) => ReconState["kept"];
 }
@@ -440,7 +442,7 @@ export async function startRecon(o: ReconStart): Promise<ReconState> {
   };
   // A path recorded during the main loop: shown at once, and the run stays in its main phase.
   const onChains = (chains: readonly ReconChain[]) => { state.chains = [...chains]; };
-  void driveRecon({ objective, scope, env: o.env, runner: seam, harness, rateLimited: () => runner.rateLimited(), onChainPass, onChains, prior: o.prior, session: o.session, retest: o.retest, onRetest, onLeads, onKnown, lookupVulns: o.retest?.length ? undefined : o.lookupVulns })
+  void driveRecon({ objective, scope, env: o.env, runner: seam, harness, rateLimited: () => runner.rateLimited(), onChainPass, onChains, prior: o.prior, session: o.session, retest: o.retest, onRetest, onLeads, onKnown, lookupVulns: o.retest?.length ? undefined : o.lookupVulns, scan: o.retest?.length ? false : o.scan })
     .then((result) => {
       snapshot(run); // last live numbers before the status flips
       state.status = "finished";

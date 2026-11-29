@@ -41,7 +41,7 @@ import { VERSION } from "./version.js";
 import { apiLimiter, fileLimiter, staticLimiter } from "./ratelimit.js";
 import { createWorkspace, deleteWorkspace, listFiles, listWorkspaces, saveUpload, WORKSPACES_ROOT } from "./workspaces.js";
 import * as github from "./github.js";
-import { parseReconHarness, setAnthropicAvailable } from "./recon.js";
+import { parseReconHarness, scanEnabled, setAnthropicAvailable } from "./recon.js";
 import {
   EXECUTOR_AGENT, inRunningRecon, parseEnvFidelity, reconState, startRecon, stopRecon, type ReconBackend,
 } from "./recon-run.js";
@@ -874,6 +874,8 @@ async function launchRecon(directory: string, sessionID: string, b: ReconLaunch,
     onFinished,
     // What OSV and NVD list today for the components the run fingerprints. Only a name and a version leave the runner.
     lookupVulns: cveLookupEnabled() ? (components) => lookupKnownVulns(components) : undefined,
+    // The scanner first pass, in the one read-only, rate-limited shape the gate allows.
+    scan: scanEnabled(),
   }).catch((e) => { session?.cleanup(); throw e; }); // the run never started: do not leave the session lying in the project
 }
 
