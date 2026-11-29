@@ -165,39 +165,127 @@ export async function modulesForCves(ids: readonly string[], client: Pick<MsfCli
 
 /* ─────────────── what the agent may ask for (bxh-msf) ─────────────── */
 
-/** Tools that read Metasploit's own catalogue or a run's result: nothing reaches a target. */
-const READ_TOOLS = new Set(["msf_search_modules", "msf_module_info", "msf_module_results", "msf_running_stats"]);
-/** Tools that send something to a target. Only in an owned-target run, at its own target. */
-const TARGET_TOOLS = new Set(["msf_module_check", "msf_module_execute"]);
-/** Options that would aim a module somewhere else, or send the target's answer somewhere else. */
-const AIM_OPTIONS = new Set(["rhost", "rhosts", "rport", "vhost", "proxies", "sslversion"]);
+/*
+ * An independent review of the first version of this found that a module request was not
+ * tied to the command a person approved (anything holding the agent's proxy token could ask
+ * while an owned-target run was going), that options other than the target's address went
+ * through as written (a payload, a callback address, a file on Metasploit's machine), that
+ * Metasploit chose a payload when none was named, and that some modules ignore RHOSTS. So:
+ *
+ *  - the agent sends the command line it ran, never a tool and arguments of its choosing;
+ *  - a check or a run needs a grant, made when a person approves that exact command line in
+ *    an owned-target run, good once, for a short time, for that run's target;
+ *  - options are a short allowlist, and anything else is refused, not dropped: what the
+ *    person saw on the card is what is sent, plus the target the runner adds;
+ *  - a check may name an exploit or a scanner; a run may name a scanner only, so no exploit
+ *    is ever run and no payload or session exists.
+ */
 
 export interface OwnedTarget { host: string; port: string; ssl: boolean }
 
+export type MsfCommand =
+  | { kind: "read"; tool: "msf_search_modules" | "msf_module_info" | "msf_module_results"; args: Record<string, unknown> }
+  | { kind: "target"; tool: "msf_module_check" | "msf_module_execute"; type: "exploit" | "auxiliary"; module: string; options: Record<string, string> };
+
+/** Options a check or a run may carry: what a web module needs to find and log in to the application, and nothing that points anywhere. */
+const OPTIONS = new Map<string, string>(["TARGETURI", "TARGET", "ACTION", "USERNAME", "PASSWORD", "HttpUsername", "HttpPassword", "COOKIE", "VERBOSE",
+  "HttpClientTimeout", "ConnectTimeout", "UserAgent"].map((n) => [n.toLowerCase(), n]));
+/** Module families that listen, flood, spoof, need a session or write files: never offered. */
+const NEVER = /^(?:server|dos|fuzzers|spoof|sniffer|bnat|client|voip|vsploit|analyze|fileformat|crawler|parser|pdf|docx)\/|(?:^|\/)(?:local|browser|fileformat)\/|^multi\/handler$/;
+
+const refuse = (why: string): { ok: false; why: string } => ({ ok: false, why });
+
 /**
- * May the agent's request go to Metasploit, and with which arguments? `owned` is the run in
- * owned-target mode whose target is named, if there is one. The target is set here from the
- * run, never taken from the agent: whatever host it wrote, the module is aimed at the run's own.
+ * Read the command line the agent ran (the words after `bxh-msf`) as a request. The runner
+ * does this itself, from the same words the gate and the person saw.
  */
-export function msfRequest(tool: unknown, args: unknown, owned: OwnedTarget | undefined):
-  { ok: true; tool: string; args: Record<string, unknown> } | { ok: false; status: number; why: string } {
-  const name = typeof tool === "string" ? tool : "";
-  const a = args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
-  if (READ_TOOLS.has(name)) return { ok: true, tool: name, args: a };
-  if (!TARGET_TOOLS.has(name)) return { ok: false, status: 403, why: `${name || "that"} is not offered: only search, module info, check and module runs are` };
-  if (!owned) return { ok: false, status: 403, why: "a module check or run is only offered in a run started in owned-target mode, at that run's target" };
-  const type = a.type, mod = a.name;
-  if (typeof mod !== "string" || !/^[A-Za-z0-9_./-]{1,200}$/.test(mod)) return { ok: false, status: 400, why: "name the module as Metasploit does, e.g. multi/http/apache_normalize_path_rce" };
-  if (type !== "exploit" && type !== "auxiliary") return { ok: false, status: 400, why: "only exploit and auxiliary modules are offered" };
-  const given = a.options && typeof a.options === "object" && !Array.isArray(a.options) ? (a.options as Record<string, unknown>) : {};
-  // No prototype, and names as Metasploit writes its options: a key such as __proto__ is a name, not a way in.
-  const options: Record<string, unknown> = Object.create(null);
-  for (const [k, v] of Object.entries(given)) {
-    if (!/^[A-Za-z][A-Za-z0-9_:.-]{0,127}$/.test(k)) return { ok: false, status: 400, why: "an option's name is letters, digits and _ : . -" };
-    if (AIM_OPTIONS.has(k.toLowerCase())) continue; // the run decides where a module points
-    if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") return { ok: false, status: 400, why: `option ${k} must be a plain value` };
-    options[k] = v;
+export function parseMsfCommand(argv: unknown): { ok: true; cmd: MsfCommand } | { ok: false; why: string } {
+  if (!Array.isArray(argv) || argv.length < 2 || argv.length > 40 || argv.some((a) => typeof a !== "string" || a.length > 2000)) return refuse("not a bxh-msf command line");
+  const [verb, ...rest] = argv as string[];
+  if (verb === "search") {
+    if (rest.length !== 1 || !/^[A-Za-z0-9_.:\- ]{1,120}$/.test(rest[0])) return refuse('search takes one argument of letters, digits, spaces and : . _ -');
+    return { ok: true, cmd: { kind: "read", tool: "msf_search_modules", args: { query: rest[0], limit: 20 } } };
   }
-  Object.assign(options, { RHOSTS: owned.host, RPORT: Number(owned.port), SSL: owned.ssl });
-  return { ok: true, tool: name, args: { type, name: mod, options: { ...options } } };
+  if (verb === "result") {
+    if (rest.length !== 1 || !/^[A-Za-z0-9]{8,64}$/.test(rest[0])) return refuse("result takes the id a run returned");
+    return { ok: true, cmd: { kind: "read", tool: "msf_module_results", args: { uuid: rest[0] } } };
+  }
+  if (verb !== "info" && verb !== "check" && verb !== "run") return refuse("bxh-msf offers search, info, check, run and result");
+  const [type, module, ...pairs] = rest;
+  if (type !== "exploit" && type !== "auxiliary") return refuse("the module type is exploit or auxiliary");
+  if (typeof module !== "string" || !/^[A-Za-z0-9_]+(?:\/[A-Za-z0-9_.-]+){1,8}$/.test(module) || module.includes("..") || /^(?:exploit|auxiliary|post|payload|evasion|encoder|nop)\//.test(module)) {
+    return refuse("name the module as Metasploit does, without its type: multi/http/some_module");
+  }
+  if (verb === "info") {
+    if (pairs.length) return refuse("info takes a type and a module");
+    return { ok: true, cmd: { kind: "read", tool: "msf_module_info", args: { type, name: module } } };
+  }
+  if (NEVER.test(module)) return refuse(`${module} is in a family of modules that is not offered (it listens, floods, spoofs, needs a session or writes files)`);
+  if (verb === "run" && !(type === "auxiliary" && module.startsWith("scanner/"))) {
+    return refuse("only a scanner (auxiliary scanner/…) can be run: for an exploit, ask for its check, which tests without exploiting");
+  }
+  if (verb === "check" && type === "auxiliary" && !module.startsWith("scanner/")) return refuse("of the auxiliary modules, only scanners (scanner/…) are offered");
+  const options: Record<string, string> = Object.create(null);
+  for (const pair of pairs) {
+    const eq = pair.indexOf("=");
+    if (eq <= 0) return refuse(`options are NAME=value: ${pair.slice(0, 60)}`);
+    const name = OPTIONS.get(pair.slice(0, eq).toLowerCase()), value = pair.slice(eq + 1);
+    if (!name) return refuse(`the option ${pair.slice(0, eq).slice(0, 60)} is not offered. The runner sets the target; a module may be given: ${[...OPTIONS.values()].join(", ")}`);
+    if (name in options) return refuse(`${name} is given twice`);
+    // Metasploit reads `file:/path` in a text option from its own disk.
+    if (value.length > 1000 || /^\s*file:/i.test(value) || /[\u0000-\u001f]/.test(value)) return refuse(`the value of ${name} is not a plain value`);
+    options[name] = value;
+  }
+  return { ok: true, cmd: { kind: "target", tool: verb === "check" ? "msf_module_check" : "msf_module_execute", type, module, options: { ...options } } };
 }
+
+/** The arguments Metasploit gets for a check or a run: the person's options, and the target from the run. */
+export function targetArgs(cmd: Extract<MsfCommand, { kind: "target" }>, target: OwnedTarget): Record<string, unknown> {
+  return { type: cmd.type, name: cmd.module, options: { ...cmd.options, RHOSTS: target.host, RPORT: Number(target.port), SSL: target.ssl, ...(cmd.tool === "msf_module_execute" ? { THREADS: 1 } : {}) } };
+}
+
+/**
+ * May an owned-target run be started at this host? Metasploit runs somewhere else and reads
+ * the name for itself: `localhost` there is Metasploit's own machine, and a bare name may be
+ * another container beside it. Returns why not, or undefined.
+ */
+export function ownedHostRefusal(host: string | undefined): string | undefined {
+  const h = (host ?? "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h) return "owned-target mode needs one host";
+  if (h === "localhost" || h.endsWith(".localhost") || h === "::1" || h === "::" || h === "0.0.0.0" || /^127\./.test(h) || /^0\./.test(h)) {
+    return "owned-target mode cannot be aimed at localhost: Metasploit runs elsewhere, and localhost there is Metasploit's own machine. Give the target a name or an address Metasploit can reach";
+  }
+  if (!h.includes(".") && !h.includes(":")) return "owned-target mode needs a full host name or an address: a bare name may mean another machine where Metasploit runs";
+  return undefined;
+}
+
+/* ─────────────── grants: an approval, for one command, once ─────────────── */
+
+const GRANT_TTL_MS = 5 * 60_000;
+interface Grant { key: string; target: OwnedTarget; expiresAt: number }
+const grants: Grant[] = [];
+const keyOf = (argv: readonly string[]) => argv.join("\u0000");
+
+/** A person approved this exact `bxh-msf check|run …` command line in an owned-target run. */
+export function grantMsf(argv: readonly string[], target: OwnedTarget, now = Date.now()): void {
+  for (let i = grants.length - 1; i >= 0; i--) if (grants[i].expiresAt <= now) grants.splice(i, 1);
+  if (grants.length >= 50) grants.shift();
+  grants.push({ key: keyOf(argv), target: { ...target, host: target.host.replace(/^\[|\]$/g, "") }, expiresAt: now + GRANT_TTL_MS });
+}
+
+/** Use up the grant for this command line, if there is one that has not expired. */
+export function takeGrant(argv: readonly string[], now = Date.now()): OwnedTarget | undefined {
+  const i = grants.findIndex((g) => g.key === keyOf(argv) && g.expiresAt > now);
+  return i < 0 ? undefined : grants.splice(i, 1)[0].target;
+}
+
+/** For tests. */
+export function clearGrants(): void { grants.length = 0; }
+
+/** The ids of runs this runner started: the only results the agent may read back. */
+const started = new Set<string>();
+export function noteStarted(value: unknown): void {
+  const id = value && typeof value === "object" ? (value as Record<string, unknown>).uuid : undefined;
+  if (typeof id === "string" && /^[A-Za-z0-9]{8,64}$/.test(id)) { if (started.size > 500) started.clear(); started.add(id); }
+}
+export const startedHere = (uuid: unknown): boolean => typeof uuid === "string" && started.has(uuid);

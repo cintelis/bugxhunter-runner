@@ -2,51 +2,33 @@
 /**
  * bxh-msf: ask the person's own Metasploit something, through the runner.
  *
- * This program holds no Metasploit token and never talks to Metasploit. It posts the request
- * to the runner, which decides what may go on: reading Metasploit's catalogue always, and a
- * module's check or a module run only in a run the person started in owned-target mode, aimed
- * by the runner at that run's own target. The gate lets `search`, `info` and `result` run by
- * themselves and makes the person approve every `check` and `run`.
+ * This program holds no Metasploit token, never talks to Metasploit, and decides nothing. It
+ * hands the runner the words it was run with, and the runner reads them itself: the same words
+ * the gate read and, for a check or a run, the same words a person approved. Reading
+ * Metasploit's catalogue needs no approval. A check or a run is sent on only when a person has
+ * just approved this exact command line in a run started in owned-target mode, and it goes to
+ * that run's target and nowhere else.
  *
  *   bxh-msf search "<words, or cve:2021-44228>"
  *   bxh-msf info   exploit|auxiliary <module>
- *   bxh-msf check  exploit|auxiliary <module> [NAME=value …]
- *   bxh-msf run    exploit|auxiliary <module> [NAME=value …]
- *   bxh-msf result <uuid>
+ *   bxh-msf check  exploit|auxiliary <module> [NAME=value …]   tests without exploiting
+ *   bxh-msf run    auxiliary scanner/<module> [NAME=value …]   scanners only
+ *   bxh-msf result <id>
  */
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 
-/** The request for the runner, from the command line. Throws with a line of usage when it is not one. */
-export function readCommand(argv) {
-  const [verb, ...rest] = argv;
-  const kind = (t) => { if (t !== "exploit" && t !== "auxiliary") throw new Error("the module type is exploit or auxiliary"); return t; };
-  const mod = (m) => { if (!/^[A-Za-z0-9_./-]{1,200}$/.test(m ?? "")) throw new Error("name the module as Metasploit does, e.g. multi/http/some_module"); return m; };
-  if (verb === "search" && rest.length === 1) return { tool: "msf_search_modules", arguments: { query: rest[0], limit: 20 } };
-  if (verb === "info" && rest.length === 2) return { tool: "msf_module_info", arguments: { type: kind(rest[0]), name: mod(rest[1]) } };
-  if (verb === "result" && rest.length === 1) return { tool: "msf_module_results", arguments: { uuid: rest[0] } };
-  if ((verb === "check" || verb === "run") && rest.length >= 2) {
-    const options = {};
-    for (const pair of rest.slice(2)) {
-      const eq = pair.indexOf("=");
-      if (eq <= 0) throw new Error(`options are NAME=value: ${pair}`);
-      options[pair.slice(0, eq)] = pair.slice(eq + 1);
-    }
-    return { tool: verb === "check" ? "msf_module_check" : "msf_module_execute", arguments: { type: kind(rest[0]), name: mod(rest[1]), options } };
-  }
-  throw new Error('usage: bxh-msf search "<query>" | info <type> <module> | check <type> <module> [NAME=value …] | run <type> <module> [NAME=value …] | result <uuid>');
-}
+export const USAGE = 'usage: bxh-msf search "<query>" | info <type> <module> | check <type> <module> [NAME=value …] | run auxiliary scanner/<module> [NAME=value …] | result <id>';
 
 async function main() {
-  let body;
-  try { body = readCommand(process.argv.slice(2)); } catch (e) { process.stderr.write(`bxh-msf: ${e.message}\n`); process.exit(2); }
+  const argv = process.argv.slice(2);
+  if (argv.length < 2) { process.stderr.write(`bxh-msf: ${USAGE}\n`); process.exit(2); }
   const base = (process.env.BXH_RUNNER_URL || "http://runner:8790").replace(/\/+$/, "");
-  const token = process.env.SCX_PROXY_TOKEN || "";
   let r;
   try {
     r = await fetch(`${base}/msf/v1/call`, {
-      method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify(body), signal: AbortSignal.timeout(620_000),
+      method: "POST", headers: { Authorization: `Bearer ${process.env.SCX_PROXY_TOKEN || ""}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ argv }), signal: AbortSignal.timeout(620_000),
     });
   } catch (e) { process.stderr.write(`bxh-msf: the runner could not be reached (${e.message})\n`); process.exit(1); }
   const text = await r.text();
@@ -57,5 +39,5 @@ async function main() {
   process.exit(out.ok ? 0 : 1);
 }
 
-// Run only as a program: the tests import the pure part.
+// Run only as a program.
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) main();

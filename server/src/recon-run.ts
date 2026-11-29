@@ -113,6 +113,10 @@ export class OpencodeReconRunner implements ReconSessionRunner {
   /** The same commands with what each returned, kept apart: what a confirmation check is run over. */
   readonly exchanges = new ExchangeLog();
   private readonly recorded = new Set<string>();
+  /** The commands waiting for a person, by permission id. */
+  private readonly asked = new Map<string, string>();
+  /** The command a waiting permission is for, if this run raised it. */
+  askedCommand(permissionID: string): string | undefined { return this.asked.get(permissionID); }
   private readonly capped = new Map<string, number>();
 
   constructor(
@@ -317,7 +321,12 @@ export class OpencodeReconRunner implements ReconSessionRunner {
     // No turn (a stray permission after a stop) fails closed: the person decides.
     const decision: GateDecision = this.turn ? this.turn.gate({ tool, command }) : "ask";
     this.onGate({ session: perm.sessionID, tool, command, decision });
-    if (decision === "ask") { this.gateCounts.asked += 1; return; }
+    if (decision === "ask") {
+      this.gateCounts.asked += 1;
+      // What the person is being asked about, by request id: an approval is for this command and no other.
+      if (typeof command === "string") { if (this.asked.size > 200) this.asked.clear(); this.asked.set(String(perm.id), command); }
+      return;
+    }
     if (decision === "allow") this.gateCounts.allowed += 1; else this.gateCounts.denied += 1;
     this.backend.replyPermission(perm.sessionID, perm.id, decision === "allow" ? "once" : "reject").catch(() => {
       // Could not answer it: it stays pending, and the person at the UI decides.
@@ -383,18 +392,19 @@ export function reconState(sessionID: string): ReconState | null {
 }
 
 /**
- * The target of the one running owned-target run, if there is exactly one: what a Metasploit
- * check or run from the agent is aimed at. The agent does not say which target: with two such
- * runs going, "which one asked" would be a guess, so then there is none.
+ * A person is about to approve a waiting permission. If it was raised by a running
+ * owned-target run, this is the command it is for and that run's target: what a Metasploit
+ * grant is made from. Undefined for any other session or permission.
  */
-export function ownedRunTarget(): { host: string; port: string; ssl: boolean } | undefined {
-  const found: { host: string; port: string; ssl: boolean }[] = [];
+export function ownedApproval(sessionID: string, permissionID: string): { command: string; target: { host: string; port: string; ssl: boolean } } | undefined {
   for (const run of runs.values()) {
-    if (run.state.status !== "running" || !run.state.owned) continue;
+    if (run.state.status !== "running" || !run.state.owned || !run.runner.owns(sessionID)) continue;
+    const command = run.runner.askedCommand(permissionID);
     const o = originOf(run.state.scope);
-    if (o.host) found.push({ host: o.host, port: o.port ?? "80", ssl: o.scheme === "https" || o.port === "443" });
+    if (!command || !o.host) return undefined;
+    return { command, target: { host: o.host, port: o.port ?? "80", ssl: o.scheme ? o.scheme === "https" : o.port === "443" } };
   }
-  return found.length === 1 ? found[0] : undefined;
+  return undefined;
 }
 
 /** Is `sessionID` (a root or subagent session) part of a recon run that is still going? */

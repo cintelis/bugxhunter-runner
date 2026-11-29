@@ -460,11 +460,11 @@ export function buildBrowserRule(session?: Pick<ReconSessionUse, "cookieFile" | 
  * the runner aims each one at this run's target whatever the command says.
  */
 export const OWNED_RULE = [
-  "OWNED TARGET (Metasploit): the person owns or runs this target and has allowed Metasploit modules against it, each one with their approval. The command is bxh-msf:",
+  "OWNED TARGET (Metasploit): the person owns or runs this target and has allowed Metasploit against it, one approved command at a time. The command is bxh-msf:",
   "- bxh-msf search \"cve:2021-44228\" (or a product name) and bxh-msf info exploit multi/http/some_module read Metasploit's own catalogue: they run at once and send nothing to the target.",
-  "- bxh-msf check exploit multi/http/some_module NAME=value … asks the module whether the target is vulnerable without exploiting it. Prefer it: a check that says Vulnerable or Appears is evidence; Safe or Unknown is not proof of safety.",
-  "- bxh-msf run auxiliary scanner/http/some_module NAME=value … runs a module, and bxh-msf result <uuid> reads what it did. Use run for an exploit only when a check cannot settle it, and say first, in one line, what it will do to the target.",
-  "Each check and run waits for the person's approval, so ask for one at a time and only where a lookup line or a probe of yours points to it. The target, its port and SSL are set by the runner from this run's scope: do not set RHOSTS, RPORT or VHOST. Never start a session, a payload that connects back, or anything that changes the target's data unless that is the one thing being shown. Hand what a check or a run shows to recon-verify with the command and its output.",
+  "- bxh-msf check exploit multi/http/some_module NAME=value … asks the module whether the target is vulnerable without exploiting it. A check that says Vulnerable or Appears is evidence; Safe or Unknown is not proof of safety, and a module without a check says unsupported.",
+  "- bxh-msf run auxiliary scanner/http/some_module NAME=value … runs a scanner, and bxh-msf result <id> reads what it did. Only scanners can be run: no exploit is ever run, so there is no payload and no session, and asking for one is refused.",
+  "Each check and run waits for the person's approval of that exact command line, so write it once, plainly, and ask for one at a time, only where a lookup line or a probe of yours points to it. The runner sets the target, its port and SSL from this run's scope. The only options a module may be given are TARGETURI, TARGET, ACTION, USERNAME, PASSWORD, HttpUsername, HttpPassword, COOKIE, VERBOSE, HttpClientTimeout, ConnectTimeout and UserAgent: any other, RHOSTS and a payload included, is refused and you are told which. Hand what a check or a scan shows to recon-verify with the command and its output.",
 ].join("\n");
 
 /** Build the executor's seed prompt: scope fence + env-fidelity gate + objective. */

@@ -26,7 +26,7 @@ import type { PendingRequests, ReconBatchApproval, ReconState, SessionSummary, S
 import { mountAuth, authRequired, issueSession } from "./auth.js";
 import { permissionGone } from "./errors.js";
 import { cveLookupEnabled, lookupKnownVulns } from "./recon-cve.js";
-import { msfClient, msfConfig, msfRequest } from "./msf-mcp.js";
+import { grantMsf, msfClient, msfConfig, noteStarted, ownedHostRefusal, parseMsfCommand, startedHere, takeGrant, targetArgs } from "./msf-mcp.js";
 import { audit, followOpencode, LOG_DIR } from "./audit.js";
 import { saveAttachments, type Attachment } from "./attachments.js";
 import * as vault from "./vault.js";
@@ -42,9 +42,9 @@ import { VERSION } from "./version.js";
 import { apiLimiter, fileLimiter, staticLimiter } from "./ratelimit.js";
 import { createWorkspace, deleteWorkspace, listFiles, listWorkspaces, saveUpload, WORKSPACES_ROOT } from "./workspaces.js";
 import * as github from "./github.js";
-import { browserEnabled, parseReconHarness, parseWriteRules, scanEnabled, setAnthropicAvailable } from "./recon.js";
+import { browserEnabled, parseReconHarness, parseWriteRules, scanEnabled, setAnthropicAvailable, commandStages, MSF, originOf } from "./recon.js";
 import {
-  EXECUTOR_AGENT, inRunningRecon, parseEnvFidelity, reconState, startRecon, stopRecon, type ReconBackend, ownedRunTarget } from "./recon-run.js";
+  EXECUTOR_AGENT, inRunningRecon, parseEnvFidelity, reconState, startRecon, stopRecon, type ReconBackend, ownedApproval } from "./recon-run.js";
 
 // Keys, the proxy token and the provider clients live in providers.ts, which
 // also scrubs every secret from the environment before OpenCode is spawned.
@@ -107,28 +107,41 @@ for (const p of Object.values(PROVIDERS)) {
 
 /**
  * Metasploit for the agent (docker/bxh-msf.mjs), next to the model proxy and with the same
- * token. The agent never holds Metasploit's own token: the runner calls Metasploit's MCP server
- * (msf-mcp.ts) and decides what may reach it. A check or a module run goes only to the target of
- * a running owned-target run, set here from that run; the gate made the person approve the
- * command that asked for it. Every call is in the audit log.
+ * token. The agent sends the command line it ran; the runner reads it (msf-mcp.ts) and is the
+ * only thing that talks to Metasploit's MCP server, with a token the agent never holds.
+ * Reading the catalogue needs nothing more. A check or a run needs a grant: a person approved
+ * that exact command line, in a running owned-target run, moments ago. The proxy token alone
+ * is not enough, so nothing else in the agent's container can start a module. Every call and
+ * every refusal is in the audit log.
  */
 app.post("/msf/v1/call", express.json({ limit: "64kb" }), async (req, res) => {
   if (!proxyTokenOk(PROVIDERS.scx, req.headers, PROXY_TOKEN)) return res.status(401).json({ error: { message: "bad proxy token" } });
   const client = msfClient();
   if (!client) return res.status(503).json({ error: { message: "Metasploit is not set up for this runner (MSF_MCP_URL and MSF_MCP_TOKEN)." } });
-  const b = (req.body ?? {}) as { tool?: unknown; arguments?: unknown };
-  const ask = msfRequest(b.tool, b.arguments, ownedRunTarget());
-  if (!ask.ok) {
-    audit("msf.refused", { tool: String(b.tool ?? "").slice(0, 60), why: ask.why });
-    return res.status(ask.status).json({ error: { message: ask.why } });
+  const argv = (req.body as { argv?: unknown } | undefined)?.argv;
+  const parsed = parseMsfCommand(argv);
+  const said = Array.isArray(argv) ? argv.map((a) => String(a).slice(0, 200)).slice(0, 20) : [];
+  const no = (status: number, why: string) => { audit("msf.refused", { argv: said, why }); res.status(status).json({ error: { message: why } }); };
+  if (!parsed.ok) return no(400, parsed.why);
+  const cmd = parsed.cmd;
+  const tool: string = cmd.tool;
+  let args: Record<string, unknown>;
+  if (cmd.kind === "read") {
+    if (cmd.tool === "msf_module_results" && !startedHere(cmd.args.uuid)) return no(403, "that is not the id of a run started through this runner");
+    args = cmd.args;
+  } else {
+    const target = takeGrant(argv as string[]);
+    if (!target) return no(403, "a module check or run needs a person's approval of this exact command, in a run started in owned-target mode. Run it as a command and wait for the approval");
+    args = targetArgs(cmd, target);
   }
-  audit("msf.call", { tool: ask.tool, args: ask.args });
+  audit("msf.call", { tool, args });
   try {
-    const r = await client.call(ask.tool, ask.args, ask.tool === "msf_module_check" || ask.tool === "msf_module_execute" ? 600_000 : 60_000);
-    audit("msf.result", { tool: ask.tool, ok: r.ok, text: r.text.slice(0, 2000) });
+    const r = await client.call(tool, args, cmd.kind === "target" ? 600_000 : 60_000);
+    if (cmd.tool === "msf_module_execute") noteStarted(r.value);
+    audit("msf.result", { tool, ok: r.ok, text: r.text.slice(0, 2000) });
     res.json({ ok: r.ok, result: r.value });
   } catch (e) {
-    audit("msf.error", { tool: ask.tool, error: String((e as Error).message ?? e) });
+    audit("msf.error", { tool, error: String((e as Error).message ?? e) });
     res.status(502).json({ error: { message: String((e as Error).message ?? e) } });
   }
 });
@@ -796,6 +809,16 @@ app.post("/api/agent/permission", async (req, res) => {
     // OpenCode stop asking for that command pattern, and the gate would never
     // see it again.
     const reply = response === "always" && inRunningRecon(sessionID) ? "once" : response;
+    // An approved `bxh-msf check|run …` in an owned-target run: this approval, for this command line, once.
+    // Made before the agent is told, so the command finds its grant when it runs.
+    if (reply === "once") {
+      const waiting = ownedApproval(sessionID, permissionID);
+      const stages = waiting ? commandStages(waiting.command) : null;
+      if (waiting && stages?.length === 1 && stages[0][0] === MSF && (stages[0][1] === "check" || stages[0][1] === "run")) {
+        grantMsf(stages[0].slice(1), waiting.target);
+        audit("msf.granted", { session: sessionID, argv: stages[0].slice(1).map((a) => a.slice(0, 200)) });
+      }
+    }
     const r = await client.postSessionIdPermissionsPermissionId({
       path: { id: sessionID, permissionID },
       query: { directory },
@@ -897,6 +920,12 @@ async function launchRecon(directory: string, sessionID: string, b: ReconLaunch,
   const owned = b.owned === true;
   if (owned && retest) throw httpError(400, "A retest re-checks what earlier runs found: owned-target mode is for a run that explores.");
   if (owned && !msfConfig()) throw httpError(400, "Owned-target mode offers Metasploit, which is not set up for this runner (MSF_MCP_URL and MSF_MCP_TOKEN in its environment).");
+  // The runner itself is never a target: with a write rule, a run aimed at it could post to its own routes.
+  if (originOf(scope).host === "runner" || (originOf(scope).port === String(PORT) && /^(localhost|127\.0\.0\.1|host\.docker\.internal)$/.test(originOf(scope).host ?? ""))) {
+    throw httpError(400, "That is this runner's own address. Give the target you want tested.");
+  }
+  const notThere = owned ? ownedHostRefusal(originOf(scope).host) : undefined;
+  if (notThere) throw httpError(400, `${notThere}.`);
   const session = b.useSession === false ? undefined : reconSession.materialise(scope, directory);
   return startRecon({
     session,
