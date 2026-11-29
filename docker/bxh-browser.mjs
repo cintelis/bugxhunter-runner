@@ -108,13 +108,30 @@ export function readHeaders(text) {
 }
 
 /** A host name that is this machine, a private network, or a bare name such as another container's. */
+const INTERNAL = new net.BlockList();
+for (const [range, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12],
+  ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 4], ["240.0.0.0", 4]]) INTERNAL.addSubnet(range, bits, "ipv4");
+// Loopback, unspecified, unique-local, link-local, the old site-local, multicast, and the ranges that carry an IPv4 address inside.
+for (const [range, bits] of [["fc00::", 7], ["fe80::", 10], ["fec0::", 10], ["ff00::", 8], ["64:ff9b::", 96], ["2002::", 16]]) INTERNAL.addSubnet(range, bits, "ipv6");
+
+/** An IPv6 address in its one canonical spelling (`0:0:0:0:0:0:0:1` is `::1`), or "" when it is not one. */
+function canonicalV6(h) {
+  try { return new URL(`http://[${h}]/`).hostname.replace(/^\[|\]$/g, ""); } catch { return ""; }
+}
+
 export function isInternalHost(hostname) {
   const h = String(hostname).toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, ""); // `localhost.` is localhost
-  if (h === "localhost" || /\.(?:localhost|internal|local|lan|corp|intranet|svc|home\.arpa)$/.test(h)) return true;
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) {
-    return /^(?:0\.|10\.|127\.|169\.254\.|192\.168\.|192\.0\.0\.|198\.1[89]\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|22[4-9]\.|2[3-5]\d\.)/.test(h);
+  const family = net.isIP(h);
+  if (family === 4) return INTERNAL.check(h, "ipv4"); // by range, however the address is spelled
+  if (family === 6) {
+    const c = canonicalV6(h);
+    // Unspecified, loopback, an IPv4 address carried in the low bits (::7f00:1, ::ffff:127.0.0.1), then the listed ranges.
+    return !c || c === "::" || /^::(?:ffff:)?[0-9a-f]{1,4}(?::[0-9a-f]{1,4})?$/.test(c) || INTERNAL.check(c, "ipv6");
   }
-  if (h.includes(":")) return h === "::1" || h === "::" || /^f[cd]/.test(h) || /^fe[89ab]/.test(h) || h.startsWith("::ffff:") || h.startsWith("64:ff9b:");
+  if (h === "localhost" || /\.(?:localhost|internal|local|lan|corp|intranet|svc|home\.arpa)$/.test(h)) return true;
+  // A number that is not a plain address (2130706433, 0x7f.1, 127.1): some resolvers read it as one. What it
+  // resolves to is judged again at the proxy; the spelling is refused as well.
+  if (/^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+))*$/.test(h)) return true;
   return !h.includes("."); // a single label: a name only this network resolves
 }
 
@@ -126,7 +143,8 @@ export function isInternalHost(hostname) {
 export function proxyDecide(req, scope) {
   const s = new URL(scope);
   const scopePort = s.port || (s.protocol === "https:" ? "443" : "80");
-  const inScope = `${req.scheme}:` === s.protocol && String(req.host).toLowerCase().replace(/\.+$/, "") === s.hostname.toLowerCase() && String(req.port) === scopePort;
+  const bare = (h) => String(h).toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, ""); // an IPv6 literal with or without its brackets
+  const inScope = `${req.scheme}:` === s.protocol && bare(req.host) === bare(s.hostname) && String(req.port) === scopePort;
   if (req.upgrade) return { allow: false, inScope, why: "a socket is not a read" };
   if (req.method !== "GET" && req.method !== "HEAD") return { allow: false, inScope, why: `${req.method} is not a read` };
   if (!inScope && (isInternalHost(req.host) || (req.address && isInternalHost(req.address)))) return { allow: false, inScope, why: "an internal address that is not the target" };
@@ -199,6 +217,7 @@ export class BlockedLog {
   constructor(maxReads = 300, maxWrites = 2000) { this.map = new Map(); this.reads = 0; this.writes = 0; this.total = 0; this.writeTotal = 0; this.dropped = 0; this.maxReads = maxReads; this.maxWrites = maxWrites; }
   add(b) {
     if (b.own) { this.own = (this.own ?? 0) + 1; return; }
+    if (b.note) { this.note = String(b.note); return; }
     const write = b.method !== "GET" && b.method !== "HEAD";
     this.total++;
     if (write) this.writeTotal++;
@@ -277,16 +296,22 @@ const HOP = new Set(["connection", "proxy-connection", "keep-alive", "transfer-e
  * read and judged like a plain one. The real server's certificate is checked on the way out,
  * except for the target itself (a staging copy with a self-signed one is still the target).
  */
-export async function startProxy(scope, cert, onBlocked) {
+export async function startProxy(scope, cert, onBlocked, lookup = (name) => dns.promises.lookup(name)) {
   const refuse = (res, why) => { try { res.writeHead(403, { "content-type": "text/plain", "x-bxh-blocked": "1" }); res.end(`blocked by bxh-browser: ${why}`); } catch { /* gone */ } };
+  // The target is the address its name had when the run began. A name that answers differently
+  // later (rebinding) would otherwise carry the run, and its session, to an internal address.
+  let pinned = "";
   const forward = async (req, res, scheme, host, port, pathAndQuery) => {
+    res.on("error", () => {}); // a page can make any response fail half-way; that must end the response, not the run
     const shown = `${scheme}://${host}${(scheme === "https" && port === "443") || (scheme === "http" && port === "80") ? "" : `:${port}`}${pathAndQuery}`;
     let address = net.isIP(host.replace(/^\[|\]$/g, "")) ? host.replace(/^\[|\]$/g, "") : "";
     if (isBrowserOwn(host)) { onBlocked({ own: true }); return refuse(res, "the browser's own call home"); }
     const first = proxyDecide({ method: req.method, scheme, host, port, upgrade: Boolean(req.headers.upgrade) }, scope);
     if (!first.allow) { onBlocked({ method: req.headers.upgrade ? "SOCKET" : req.method, url: shown, why: first.why }); return refuse(res, first.why); }
+    if (!address && first.inScope && pinned) address = pinned;
     if (!address) {
-      try { address = (await dns.promises.lookup(host.replace(/\.+$/, ""))).address; } catch { res.writeHead(502); return res.end(); }
+      try { address = (await lookup(host.replace(/\.+$/, ""))).address; } catch { try { res.writeHead(502); res.end(); } catch { /* gone */ } return; }
+      if (first.inScope) pinned = address;
     }
     const d = proxyDecide({ method: req.method, scheme, host, port, address }, scope);
     if (!d.allow) { onBlocked({ method: req.method, url: shown, why: d.why }); return refuse(res, d.why); }
@@ -299,13 +324,16 @@ export async function startProxy(scope, cert, onBlocked) {
       host: address, port: Number(port), method: req.method, path: pathAndQuery, headers, agent: false, setHost: false,
       ...(scheme === "https" ? { servername: net.isIP(host) ? undefined : host.replace(/\.+$/, ""), rejectUnauthorized: !d.inScope } : {}),
     }, (ur) => {
+      // The target's own certificate is accepted whatever it is (a staging copy has a self-signed one): note when it was not valid.
+      if (d.inScope && scheme === "https" && ur.socket?.authorized === false) onBlocked({ note: `the target's certificate did not verify (${ur.socket.authorizationError})` });
       const raw = [];
       for (let i = 0; i < ur.rawHeaders.length; i += 2) if (!HOP.has(ur.rawHeaders[i].toLowerCase())) raw.push(ur.rawHeaders[i], ur.rawHeaders[i + 1]);
       try { res.writeHead(ur.statusCode ?? 502, raw); } catch { return ur.destroy(); }
+      ur.on("error", () => res.destroy()); // a broken body upstream: cut the response, do not finish it
       ur.pipe(res);
     });
     up.setTimeout(30_000, () => up.destroy());
-    up.on("error", () => { try { if (!res.headersSent) res.writeHead(502); res.end(); } catch { /* gone */ } });
+    up.on("error", () => { try { if (res.headersSent) res.destroy(); else { res.writeHead(502); res.end(); } } catch { /* gone */ } });
     res.on("close", () => up.destroy());
     up.end(); // a read has no body
   };
@@ -317,7 +345,9 @@ export async function startProxy(scope, cert, onBlocked) {
     void forward(req, res, "https", String(t.host), String(t.port), req.url ?? "/").catch(() => { try { res.destroy(); } catch { /* gone */ } });
   });
   inner.on("upgrade", (req, socket) => noSocket(req, socket, `wss://${req.socket.bxh?.host}:${req.socket.bxh?.port}${req.url}`));
-  inner.on("clientError", (_e, socket) => socket.destroy());
+  // A request the parser will not read (a method it does not know, headers too large) is refused by being dropped: say so.
+  const unread = (socket, where) => { onBlocked({ method: "REQUEST", url: where, why: "a request the proxy could not read, so it was dropped" }); socket.destroy(); };
+  inner.on("clientError", (_e, socket) => unread(socket, `https://${socket.bxh?.host}:${socket.bxh?.port}/`));
 
   const outer = http.createServer((req, res) => {
     let u;
@@ -326,7 +356,7 @@ export async function startProxy(scope, cert, onBlocked) {
     void forward(req, res, "http", u.hostname, u.port || "80", `${u.pathname}${u.search}`).catch(() => { try { res.destroy(); } catch { /* gone */ } });
   });
   outer.on("upgrade", (req, socket) => noSocket(req, socket, String(req.url)));
-  outer.on("clientError", (_e, socket) => socket.destroy());
+  outer.on("clientError", (_e, socket) => unread(socket, "(a plain request)"));
   outer.on("connect", (req, socket) => {
     const m = /^(\[[0-9a-fA-F:.]+\]|[^:]+):(\d{1,5})$/.exec(req.url ?? "");
     if (!m) return socket.destroy();
@@ -335,7 +365,10 @@ export async function startProxy(scope, cert, onBlocked) {
     // Whatever is spoken inside must be TLS, then HTTP/1.1: a plain-text socket handshake in a tunnel ends here.
     const secure = new tls.TLSSocket(socket, { isServer: true, key: cert.key, cert: cert.cert, ALPNProtocols: ["http/1.1"] });
     secure.bxh = { host: m[1].replace(/^\[|\]$/g, ""), port: m[2] };
-    secure.on("error", () => secure.destroy());
+    // Not TLS inside the tunnel: a plain ws:// socket, or some other protocol. It ends here; say that it was tried.
+    let spoke = false;
+    secure.once("secure", () => { spoke = true; });
+    secure.on("error", () => { if (!spoke) { spoke = true; onBlocked({ method: "SOCKET", url: `${secure.bxh.host}:${secure.bxh.port}`, why: "a tunnel that is not https: a socket is not a read" }); } secure.destroy(); });
     inner.emit("connection", secure);
   });
   await new Promise((resolve, reject) => { outer.once("error", reject); outer.listen(0, "127.0.0.1", resolve); });
@@ -378,15 +411,16 @@ async function main() {
     "--disable-domain-reliability", "--no-pings", "--disable-client-side-phishing-detection", "--disable-default-apps", "--disable-breakpad",
     // Chromium turns http://host into https://host on its own: the target is the URL that was given.
     "--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,Translate,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,AutofillServerCommunication,CertificateTransparencyComponentUpdater",
-    // The browser's own calls home, which no page asked for.
-    "--host-resolver-rules=MAP clients1.google.com ~NOTFOUND,MAP clients2.google.com ~NOTFOUND,MAP clients3.google.com ~NOTFOUND,MAP clients4.google.com ~NOTFOUND,MAP update.googleapis.com ~NOTFOUND,MAP clientservices.googleapis.com ~NOTFOUND,MAP optimizationguide-pa.googleapis.com ~NOTFOUND,MAP safebrowsing.googleapis.com ~NOTFOUND,MAP content-autofill.googleapis.com ~NOTFOUND,MAP accounts.google.com ~NOTFOUND,MAP *.gvt1.com ~NOTFOUND",
+    // The browser resolves no name itself: the proxy does that for every request. Without this, WebRTC (a TURN
+    // server's name, an ICE candidate's) made Chromium send DNS queries of the page's choosing, outside the proxy.
+    "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
     `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank",
   ];
   // The browser must not outlive this program: a page left running after the filter is gone
   // could send anything. A small shell holds it: when this program ends, however it ends,
   // its end of the pipe closes, `cat` returns, and the shell kills its whole process group.
   // It also removes the profile, which this program cannot do if it was killed outright.
-  const child = spawn("sh", ["-c", '"$@" & cat >/dev/null 2>&1; kill -9 $! 2>/dev/null; sleep 0.3; rm -rf "$BXH_PROFILE" 2>/dev/null; kill -9 -- -$$ 2>/dev/null', "sh", bin, ...flags], {
+  const child = spawn("sh", ["-c", '"$@" & cat >/dev/null 2>&1; kill -9 $! 2>/dev/null; for p in $(pgrep -g $$ 2>/dev/null); do [ "$p" != "$$" ] && kill -9 "$p" 2>/dev/null; done; sleep 0.3; rm -rf "$BXH_PROFILE" 2>/dev/null; kill -9 -- -$$ 2>/dev/null', "sh", bin, ...flags], {
     detached: true, // its own process group, so the kill takes the browser's children with it
     stdio: ["pipe", "ignore", "pipe"],
     // Everything the browser writes goes in the profile, and goes with it.
@@ -420,6 +454,7 @@ async function main() {
     out.push(`status: ${st.status || "none"}${st.navError ? ` (${oneLine(st.navError)})` : ""}`);
     out.push(`final URL: ${oneLine(st.finalUrl, 2000)}`);
     out.push(`title: ${oneLine(st.title, 200)}`);
+    if (blocked.note) out.push(`note: ${oneLine(blocked.note, 200)}`);
     out.push(`sent as: ${cookies.length || extra.length ? `the captured session (${cookies.length} cookie${cookies.length === 1 ? "" : "s"}, ${extra.length} header${extra.length === 1 ? "" : "s"})` : "logged out"}`);
     if (st.stopped) out.push(`STOPPED: ${st.stopped}`);
     out.push("", `DIALOGS (${dialogs.length})${dialogs.length ? "" : ": none opened"}`, ...dialogs.map((d) => `  ${d}`));
@@ -465,7 +500,7 @@ async function main() {
 
   const wsUrl = await new Promise((resolve, reject) => {
     let buf = "";
-    child.stderr.on("data", (d) => { buf += d; const m = /DevTools listening on (ws:\/\/\S+)/.exec(buf); if (m) resolve(m[1]); });
+    child.stderr.on("data", (d) => { if (buf.length < 65_536) buf += d; const m = /DevTools listening on (ws:\/\/\S+)/.exec(buf); if (m) resolve(m[1]); });
     child.on("error", () => reject(new Error("the browser could not be started")));
     child.on("exit", () => reject(new Error("the browser exited before it was ready")));
     setTimeout(() => reject(new Error("the browser did not start in 20 seconds")), 20_000);

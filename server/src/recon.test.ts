@@ -448,6 +448,12 @@ describe("classifyCommand: scanners in one read-only, rate-limited shape", () =>
     allow('curl -s "https://quantum-local/a"', T);
     ask('curl -s "http://quantum-local:443/a"', T);
     ask('curl -s "https://quantum-local:80/a"', { scopeHost: "quantum-local", scopePort: "80" });
+    // On any other port the scheme is the scope's own, when the scope named one (third independent review).
+    const O: GateContext = { scopeHost: "quantum-local", scopePort: "8443", scopeScheme: "https" };
+    allow('curl -s "https://quantum-local:8443/a"', O);
+    ask('curl -s "http://quantum-local:8443/a"', O);
+    ask('bxh-browser "http://quantum-local:8443/a"', O);
+    allow('curl -s "http://quantum-local:8443/a"', { scopeHost: "quantum-local", scopePort: "8443" });   // a scope given without a scheme does not say
     expect(scanEnabled({})).toBe(true);
     expect(scanEnabled({ RECON_SCAN: "off" })).toBe(false);
   });

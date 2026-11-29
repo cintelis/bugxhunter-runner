@@ -163,3 +163,54 @@ describe("bxh-browser: the proxy, the browser's one way out (second independent 
     }
   });
 });
+
+describe("bxh-browser: third independent review", () => {
+  it("judges an address by its range, however it is written", () => {
+    for (const h of ["::1", "0:0:0:0:0:0:0:1", "::", "::ffff:127.0.0.1", "::ffff:7f00:1", "::7f00:1", "2002:7f00::", "fec0::1", "ff02::1", "64:ff9b::1", "[::1]",
+      "2130706433", "0x7f.1", "127.1", "0177.0.0.1", "169.254.169.254", "100.64.0.1", "198.18.0.1", "224.0.0.251"]) expect(isInternalHost(h), h).toBe(true);
+    for (const h of ["172.32.0.1", "8.8.8.8", "203.0.113.10", "2001:db8::1", "example.com", "bbc.de", "cafe.de", "1e100.net"]) expect(isInternalHost(h), h).toBe(false);
+  });
+
+  it("knows an IPv6 target with or without its brackets", () => {
+    const scope = "https://[2001:db8::7]:8443";
+    expect(proxyDecide({ method: "GET", scheme: "https", host: "2001:db8::7", port: "8443" }, scope)).toEqual({ allow: true, inScope: true });
+    expect(proxyDecide({ method: "GET", scheme: "https", host: "[2001:db8::7]", port: "8443" }, scope).inScope).toBe(true);
+    expect(proxyDecide({ method: "GET", scheme: "https", host: "::1", port: "8443" }, "https://[::1]:8443")).toEqual({ allow: true, inScope: true });
+  });
+
+  it("holds the target to the address it first had, survives a response that breaks half-way, and reports what it dropped unread", async () => {
+    const seen: string[] = [];
+    const target = http.createServer((req, res) => {
+      seen.push(`${req.method} ${req.url}`);
+      if (req.url === "/broken") { res.socket?.write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\nZZZ\r\n"); res.socket?.destroy(); return; }
+      res.end("hello");
+    });
+    await new Promise<void>((r) => target.listen(0, "127.0.0.1", r));
+    const tp = (target.address() as net.AddressInfo).port;
+    // The target's name answers with its real address once, then with another: a rebinding name.
+    const answers = ["127.0.0.1", "10.9.9.9", "10.9.9.9"];
+    let lookups = 0;
+    const blocked: { method?: string; why?: string }[] = [];
+    const proxy = await startProxy(`http://rebind.example.com:${tp}`, { key: "", cert: "" }, (b: { method?: string; why?: string }) => blocked.push(b),
+      async () => ({ address: answers[Math.min(lookups++, answers.length - 1)] }));
+    const via = (path: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const r = http.request({ host: "127.0.0.1", port: proxy.port, method: "GET", path: `http://rebind.example.com:${tp}${path}`, headers: { host: `rebind.example.com:${tp}` } }, (res) => {
+        let body = ""; res.on("data", (d) => { body += d; }); res.on("end", () => resolve({ status: res.statusCode ?? 0, body })); res.on("error", reject); res.on("aborted", () => reject(new Error("aborted")));
+      });
+      r.on("error", reject); r.end();
+    });
+    try {
+      expect(await via("/one")).toEqual({ status: 200, body: "hello" });
+      expect(await via("/two")).toEqual({ status: 200, body: "hello" });          // still the first address: the name was asked once
+      expect(lookups).toBe(1);
+      await expect(via("/broken")).rejects.toThrow();                              // the response is cut; nothing is thrown in the proxy
+      expect(await via("/after")).toEqual({ status: 200, body: "hello" });        // and the proxy is still serving
+      // A request the parser will not read.
+      await new Promise<void>((resolve) => { const s = net.connect(proxy.port, "127.0.0.1", () => { s.write(`FOO BAR BAZ QUX\r\n\r\n`); }); s.on("close", () => resolve()); s.on("error", () => resolve()); });
+      expect(seen).toEqual(["GET /one", "GET /two", "GET /broken", "GET /after"]);
+      expect(blocked.map((b) => b.method)).toEqual(["REQUEST"]);
+    } finally {
+      proxy.close(); target.close();
+    }
+  });
+});
