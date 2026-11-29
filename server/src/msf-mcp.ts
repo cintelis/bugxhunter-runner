@@ -12,6 +12,8 @@
  * Whether Metasploit will run a module at all is also the person's: its server refuses the tools
  * that run modules unless it was started with dangerous actions on.
  */
+import http from "node:http";
+import https from "node:https";
 import type { ReconMsfModule } from "../../shared/agent.js";
 
 export interface MsfConfig { url: string; token: string }
@@ -26,6 +28,33 @@ export function msfConfig(env: NodeJS.ProcessEnv = process.env): MsfConfig | und
 
 type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }) =>
   Promise<{ ok: boolean; status: number; headers: { get(name: string): string | null }; text(): Promise<string> }>;
+
+/**
+ * The default transport. Metasploit's MCP server accepts a request only when its Host header is
+ * a loopback name (its guard against DNS rebinding), and it has no setting to add another. The
+ * runner reaches it under another name (host.docker.internal from a container), so over plain
+ * http the request says `Host: localhost`. `fetch` will not send a Host of the caller's choosing;
+ * node's own request does. Over https the real name is kept: a certificate is checked against it.
+ */
+const post: Fetch = (url, init) => new Promise((resolve, reject) => {
+  const u = new URL(url);
+  const tls = u.protocol === "https:";
+  const req = (tls ? https : http).request(u, {
+    method: init.method, signal: init.signal,
+    headers: { ...init.headers, ...(tls ? {} : { Host: "localhost" }), ...(init.body ? { "Content-Length": String(Buffer.byteLength(init.body)) } : {}) },
+  }, (res) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    res.on("data", (c: Buffer) => { size += c.length; if (size <= 2_000_000) chunks.push(c); });
+    res.on("error", reject);
+    res.on("end", () => {
+      const status = res.statusCode ?? 0, text = Buffer.concat(chunks).toString("utf8");
+      resolve({ ok: status >= 200 && status < 300, status, headers: { get: (n) => { const v = res.headers[n.toLowerCase()]; return v === undefined ? null : String(v); } }, text: async () => text });
+    });
+  });
+  req.on("error", reject);
+  req.end(init.body);
+});
 
 /** A JSON-RPC message out of an MCP response, which is either plain JSON or a stream of `data:` lines. */
 export function readMcpBody(text: string, id: number): Record<string, any> | undefined {
@@ -51,7 +80,7 @@ export function toolResult(message: Record<string, any> | undefined): { ok: bool
 export class MsfClient {
   private session: string | undefined;
   private next = 1;
-  constructor(private readonly cfg: MsfConfig, private readonly fetchImpl: Fetch = fetch as unknown as Fetch) {}
+  constructor(private readonly cfg: MsfConfig, private readonly fetchImpl: Fetch = post) {}
 
   private async post(body: unknown, timeoutMs: number): Promise<{ status: number; text: string; session?: string }> {
     const r = await this.fetchImpl(this.cfg.url, {

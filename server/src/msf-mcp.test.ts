@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import http from "node:http";
 import { MsfClient, modulesForCves, msfConfig, msfRequest, readMcpBody, readModules, toolResult } from "./msf-mcp.js";
 import { lookupKnownVulns } from "./recon-cve.js";
 import { exploitNote } from "./recon-exploits.js";
@@ -59,6 +60,31 @@ describe("talking to Metasploit's MCP server", () => {
     expect((await c.call("msf_search_modules", { query: "cve:2021-44228" })).ok).toBe(true);   // the second call met a restart and was sent again
     expect(s.calls.filter((x) => x.method === "initialize")).toHaveLength(2);
     await expect(new MsfClient({ url: "http://m/", token: "bad" }, s.fetchImpl).call("msf_search_modules", {})).rejects.toThrow(/refused the token/);
+  });
+});
+
+describe("reaching a server that only answers to a loopback name", () => {
+  it("says Host: localhost over plain http, whatever name it was reached by", async () => {
+    const seen: (string | undefined)[] = [];
+    const server = http.createServer((req, res) => {
+      seen.push(req.headers.host);
+      // Stricter than Metasploit's server, to show what is sent: only the bare name passes, so the address and port it was reached by would not.
+      if (req.headers.host !== "localhost") { res.writeHead(403); return res.end(); }
+      let body = ""; req.on("data", (d) => { body += d; }); req.on("end", () => {
+        const m = JSON.parse(body);
+        if (m.method === "initialize") { res.writeHead(200, { "mcp-session-id": "s1", "content-type": "application/json" }); return res.end(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: {} })); }
+        if (!m.id) { res.writeHead(202); return res.end(); }
+        res.writeHead(200, { "content-type": "text/event-stream" }); res.end(sse(m.id, JSON.stringify(SEARCH)));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const r = await new MsfClient({ url: `http://127.0.0.1:${port}/`, token: "t" }).call("msf_search_modules", { query: "cve:2021-44228" });
+      expect(r.ok).toBe(true);
+      expect(readModules(r.value)).toHaveLength(2);
+      expect(new Set(seen)).toEqual(new Set(["localhost"]));
+    } finally { server.close(); }
   });
 });
 
