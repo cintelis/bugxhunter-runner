@@ -23,7 +23,7 @@ import {
   driveRecon, extractReconCommand, parseTurnStatus, parseVerifierFindings, resolveHarness,
   type GateDecision, type ReconPermission, type ReconSessionRunner, type ReconTurnResult,
 } from "./recon-driver.js";
-import { activeProfileName, originOf, reconAgents, type EnvFidelity, type ReconChain, type ReconFinding, type ReconHarness, type ReconRecall, type ReconSessionUse, type PriorFinding, type ReconRetest, type ReconLead } from "./recon.js";
+import { activeProfileName, originOf, reconAgents, type EnvFidelity, type ReconChain, type ReconFinding, type ReconHarness, type ReconRecall, type ReconSessionUse, type PriorFinding, type ReconRetest, type ReconLead, type WriteRule, writeRuleText } from "./recon.js";
 import { httpError } from "./errors.js";
 import { EvidenceLog, type Proof } from "./recon-evidence.js";
 import type { LookupResult, ReconComponent, ReconKnownVuln } from "./recon-cve.js";
@@ -337,6 +337,8 @@ export interface ReconStart {
   lookupVulns?: (components: readonly ReconComponent[]) => Promise<LookupResult>;
   /** Start with the scanner first pass. Not on a retest, which re-checks what is known. */
   scan?: boolean;
+  /** The run's write allowlist. */
+  writes?: readonly WriteRule[];
   /** Keeps the finished run for later ones, and says whether it could. */
   remember?: (state: ReconState) => ReconState["kept"];
 }
@@ -406,7 +408,8 @@ export async function startRecon(o: ReconStart): Promise<ReconState> {
     status: "running", rounds: 0, maxRounds: harness.maxRounds!, tokens: 0, budgetTokens: harness.budgetTokens!,
     gate: { allowed: 0, asked: 0, denied: 0 }, findings: [], startedAt: Date.now(),
     ...(o.retest?.length ? { mode: "retest" as const, retests: [] } : {}),
-    ...(o.session ? { session: { capturedAt: o.session.capturedAt, cookies: o.session.cookies, authorization: o.session.authorization, ...(o.session.headers?.length ? { headers: o.session.headers } : {}) } } : {}),
+    ...(o.session ? { session: { capturedAt: o.session.capturedAt, cookies: o.session.cookies, authorization: o.session.authorization, ...(o.session.headers?.length ? { headers: o.session.headers } : {}), ...(o.session.second ? { second: { capturedAt: o.session.second.capturedAt, cookies: o.session.second.cookies, authorization: o.session.second.authorization } } : {}) } } : {}),
+    ...(o.writes?.length ? { writes: o.writes.map(writeRuleText) } : {}),
     ...(o.prior ? { memory: { runs: o.prior.runs, findings: o.prior.findings.length, paths: o.prior.paths.length, lastRun: o.prior.lastRun } } : {}),
   };
   const run: Run = { state, runner };
@@ -442,7 +445,7 @@ export async function startRecon(o: ReconStart): Promise<ReconState> {
   };
   // A path recorded during the main loop: shown at once, and the run stays in its main phase.
   const onChains = (chains: readonly ReconChain[]) => { state.chains = [...chains]; };
-  void driveRecon({ objective, scope, env: o.env, runner: seam, harness, rateLimited: () => runner.rateLimited(), onChainPass, onChains, prior: o.prior, session: o.session, retest: o.retest, onRetest, onLeads, onKnown, lookupVulns: o.retest?.length ? undefined : o.lookupVulns, scan: o.retest?.length ? false : o.scan })
+  void driveRecon({ objective, scope, env: o.env, runner: seam, harness, rateLimited: () => runner.rateLimited(), onChainPass, onChains, prior: o.prior, session: o.session, retest: o.retest, onRetest, onLeads, onKnown, lookupVulns: o.retest?.length ? undefined : o.lookupVulns, scan: o.retest?.length ? false : o.scan, writes: o.writes })
     .then((result) => {
       snapshot(run); // last live numbers before the status flips
       state.status = "finished";

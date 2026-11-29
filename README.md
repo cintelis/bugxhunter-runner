@@ -458,6 +458,8 @@ and what counts as a finding. The security model is in
 | Build on earlier runs, and keep results across restarts | [Memory](#memory) |
 | Check what has been fixed | [Retest](#retest) |
 | Test behind a login, 2FA included | [Logged-in targets](#logged-in-targets) |
+| Test whether one user can reach another user's data | [Two accounts](#two-accounts) |
+| Let a run send the few writes a programme allows, without asking each time | [Write allowlist](#write-allowlist) |
 | Test several targets at once | [Concurrency mode](#concurrency-mode) |
 | Choose the models | [Recon models](#recon-models) |
 
@@ -673,6 +675,66 @@ logged out, or forget the session, in the same dialog.
 
 Use a test account. The agent's container can read those files while a run is going, and a
 `GET` sent as a logged-in user can do more than one sent as a stranger.
+
+### Two accounts
+
+Most of what a bounty programme pays for is one user reaching another user's things, and
+that cannot be shown with one login. Once a session is held for a target, the start dialog
+offers *capture a second account*. It works as the first capture does, with its own pairing
+code:
+
+1. Log in to the target as a **different** account in another browser profile, so the first
+   account stays logged in (logging out in the same profile ends the first session on most
+   sites). Install the extension in that profile too.
+2. Paste the second code there and send.
+
+A second capture of the same login is refused: with two copies of one account every
+comparison would say "B can read A's data". The check is on the `Authorization` value, or
+the cookies by name and value, so two separate logins of the *same* user in two profiles
+are not told apart: use two users.
+
+With two accounts held, the run is given both and told how to test access control: find a
+request that returns or changes something of account A's, send the same request as B with
+A's identifier unchanged, send it once logged out, and compare. It is a candidate only when
+B's response carries A's own data; a 200 with an empty list or B's own record is the control
+working. The verifier gets all three requests and responses.
+
+The second session is stored and handed over exactly as the first is: sealed with the vault,
+written as its own two files for one run, removed when it ends. The gate lets `curl` read
+either account's files, never both in one command.
+
+### Write allowlist
+
+A run sends reads. Anything that changes state waits for you as an approval card. That is
+right for a target you know nothing about, and it is also why a run could not test what
+needs a write: adding to a cart, saving a profile, the second half of most access-control
+bugs.
+
+The start dialog has a box for the writes this run may send without asking, one a line:
+
+```
+POST /cart/check
+PUT /api/profile/*
+```
+
+A line is a method (`POST`, `PUT`, `PATCH`, `DELETE`) and a path. A `*` at the end covers
+every path under it. Up to 20 lines; a line that is not a rule stops the run from starting
+and is named. The gate then answers for a `curl` with that method to that path on the
+in-scope origin, with at most one body (`-d` or `--data-raw`, 4,096 characters, never read
+from a file). Everything else that changes state still asks, and so does:
+
+- a path with an encoded character, a `;` or a doubled slash, which a server may read as a
+  different path from the one the rule names;
+- a JSON body. Its inner quotes cannot be written in the one plain form the gate reads, so
+  the request goes to an approval card. Form bodies (`name=value&name=value`) run at once.
+
+The executor is told the list, and told that being allowed is not a reason to send: one
+write per hypothesis, the smallest harmless value, and a line afterwards saying what it
+changed. The run panel shows the list. A retest and a batch take no list.
+
+Put a path on the list only where the programme's rules allow the request and the change is
+harmless on your own test accounts. `POST /*` allows every POST to the target: that is for a
+staging copy you own, not for someone's production site.
 
 ### Concurrency mode
 

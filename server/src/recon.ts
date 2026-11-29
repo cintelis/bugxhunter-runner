@@ -268,6 +268,48 @@ export interface GateContext {
   cookieFile?: string;
   /** The run's captured-session header file: the one file `curl -H @…` may name. */
   headerFile?: string;
+  /** The second account's cookie jar and header file, when the run has two accounts. */
+  cookieFileB?: string;
+  headerFileB?: string;
+  /** Requests that change state which this run may send without a person: the run's write allowlist. */
+  writes?: readonly WriteRule[];
+}
+
+/** One line of a run's write allowlist: a method and a path, exact or (`prefix`) everything under it. */
+export interface WriteRule { method: string; path: string; prefix: boolean }
+const WRITE_METHODS = ["POST", "PUT", "PATCH", "DELETE"];
+export const MAX_WRITE_RULES = 20;
+/** The longest request body a gate-approved write may carry. */
+const MAX_WRITE_BODY = 4096;
+
+/**
+ * Read a write allowlist as a person types it: one rule a line, `POST /cart/check`, or
+ * `PUT /api/profile/*` for everything under a path. Lines that are not a rule are returned
+ * as `bad`, so the person is told instead of a rule being dropped without a word.
+ */
+export function parseWriteRules(raw: unknown): { rules: WriteRule[]; bad: string[] } {
+  const lines = (Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/\r?\n/) : []).filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean);
+  const rules: WriteRule[] = [], bad: string[] = [];
+  for (const line of lines.slice(0, 200)) {
+    const m = /^(POST|PUT|PATCH|DELETE)\s+(\/[A-Za-z0-9\/_.~-]{0,200}?)(\*)?$/i.exec(line);
+    if (!m || m[2].includes("//") || /(^|\/)\.\.?(\/|$)/.test(m[2]) || rules.length >= MAX_WRITE_RULES) { bad.push(line.slice(0, 80)); continue; }
+    const rule = { method: m[1].toUpperCase(), path: m[2], prefix: Boolean(m[3]) };
+    if (!rules.some((r) => r.method === rule.method && r.path === rule.path && r.prefix === rule.prefix)) rules.push(rule);
+  }
+  return { rules, bad };
+}
+export const writeRuleText = (r: WriteRule) => `${r.method} ${r.path}${r.prefix ? "*" : ""}`;
+
+/**
+ * Is this write on the run's allowlist? The path is compared as it is written: an encoded
+ * character, a `;` or a doubled slash in it asks, because a server may read those as another
+ * path than the one the rule names.
+ */
+function writeAllowed(method: string, url: string, ctx: GateContext): boolean {
+  let pathname: string;
+  try { pathname = new URL(url).pathname; } catch { return false; }
+  if (/[%;]|\/\//.test(pathname) || /(^|\/)\.\.?(\/|$)/.test(pathname)) return false;
+  return (ctx.writes ?? []).some((r) => r.method === method && (r.prefix ? pathname.startsWith(r.path) : pathname === r.path));
 }
 
 /**
@@ -521,10 +563,19 @@ const SAVED_READERS = new Set(["grep", "egrep", "fgrep", "rg", "head", "tail", "
 function curlAllow(args: string[], ctx: GateContext): "allow" | "ask" {
   if (!ctx.scopeHost) return "ask";
   // -v prints the request headers: with the captured session that would put its values in the transcript.
-  const usesSession = args.some((a) => (ctx.cookieFile && a === ctx.cookieFile) || (ctx.headerFile && a === `@${ctx.headerFile}`)
-    || (ctx.cookieFile && a === `--cookie=${ctx.cookieFile}`) || (ctx.headerFile && a === `--header=@${ctx.headerFile}`));
+  const jars = [ctx.cookieFile, ctx.cookieFileB].filter((f): f is string => Boolean(f));
+  const heads = [ctx.headerFile, ctx.headerFileB].filter((f): f is string => Boolean(f));
+  const usesSession = args.some((a) => jars.includes(a) || heads.some((h) => a === `@${h}` || a === `--header=@${h}`) || jars.some((j) => a === `--cookie=${j}`));
   if (usesSession && args.some((a) => a === "--verbose" || (/^-[A-Za-z0-9#]+$/.test(a) && a.includes("v")))) return "ask";
+  // One account a request: both accounts' files in one command would send a mixed login, and whatever came back would prove nothing.
+  const names = (jar?: string, head?: string) => args.some((a) => (jar !== undefined && (a === jar || a === `--cookie=${jar}`)) || (head !== undefined && (a === `@${head}` || a === `--header=@${head}`)));
+  if (names(ctx.cookieFile, ctx.headerFile) && names(ctx.cookieFileB, ctx.headerFileB)) return "ask";
+  // The session files are the only files a run's curl may read, named exactly as the runner
+  // named them. The URL check still applies, so a session only ever goes to the in-scope origin.
+  const isJar = (v: string) => jars.includes(v);
+  const isHeads = (v: string) => heads.includes(v);
   let url = false;
+  let target = "", method: string | undefined, body = false;
   // A header that renames the host would reach another site behind the same address.
   const hostHeader = (v: string) => /^\s*host\s*:/i.test(v);
   const tooManyRetries = (v: string) => !/^[0-3]$/.test(v);
@@ -532,7 +583,16 @@ function curlAllow(args: string[], ctx: GateContext): "allow" | "ask" {
     const a = args[i];
     if (a === "-X" || a === "--request") {
       const v = (args[++i] ?? "").toUpperCase();
-      if (v !== "GET" && v !== "HEAD") return "ask";
+      if (method !== undefined) return "ask";
+      if (v !== "GET" && v !== "HEAD" && !(ctx.writes?.length && WRITE_METHODS.includes(v))) return "ask";
+      method = v;
+      continue;
+    }
+    // A request body, for a write on the run's allowlist. `-d @file` would read a file; --data-raw never does.
+    if (a === "-d" || a === "--data" || a === "--data-raw") {
+      const v = args[++i];
+      if (!ctx.writes?.length || v === undefined || body || v.length > MAX_WRITE_BODY || (a !== "--data-raw" && v.startsWith("@"))) return "ask";
+      body = true;
       continue;
     }
     if (a.startsWith("--")) {
@@ -542,8 +602,8 @@ function curlAllow(args: string[], ctx: GateContext): "allow" | "ask" {
       if (CURL_SAFE_VAL.has(flag)) {
         const v = eq >= 0 ? a.slice(eq + 1) : args[++i];
         if (v === undefined) return "ask";
-        if (flag === "--header" && v.startsWith("@") && !isSessionFile(v.slice(1), ctx.headerFile)) return "ask"; // @file read
-        if (flag === "--cookie" && !v.includes("=") && !isSessionFile(v, ctx.cookieFile)) return "ask";  // no "=" -> curl reads it as a cookie FILE
+        if (flag === "--header" && v.startsWith("@") && !isHeads(v.slice(1))) return "ask"; // @file read
+        if (flag === "--cookie" && !v.includes("=") && !isJar(v)) return "ask";  // no "=" -> curl reads it as a cookie FILE
         if (flag === "--header" && hostHeader(v)) return "ask";
         if (flag === "--retry" && tooManyRetries(v)) return "ask";
         continue;
@@ -555,8 +615,8 @@ function curlAllow(args: string[], ctx: GateContext): "allow" | "ask" {
       if (CURL_SAFE_VAL.has(a)) {
         const v = args[++i];
         if (v === undefined) return "ask";
-        if (a === "-H" && v.startsWith("@") && !isSessionFile(v.slice(1), ctx.headerFile)) return "ask";
-        if (a === "-b" && !v.includes("=") && !isSessionFile(v, ctx.cookieFile)) return "ask"; // no "=" -> a cookie FILE
+        if (a === "-H" && v.startsWith("@") && !isHeads(v.slice(1))) return "ask";
+        if (a === "-b" && !v.includes("=") && !isJar(v)) return "ask"; // no "=" -> a cookie FILE
         if (a === "-H" && hostHeader(v)) return "ask";
         if (a === "--retry" && tooManyRetries(v)) return "ask";
         continue;
@@ -572,17 +632,14 @@ function curlAllow(args: string[], ctx: GateContext): "allow" | "ask" {
     if (/[\\@]/.test(a)) return "ask";
     if (url) return "ask"; // one request per command
     url = true;
+    target = a;
   }
-  return url ? "allow" : "ask";
-}
-
-/**
- * The one file a run's curl may read: the captured session the runner wrote for it, named
- * exactly as the runner named it (no other spelling of the path). The URL check still
- * applies, so the session only ever goes to the in-scope origin.
- */
-function isSessionFile(arg: string, allowed?: string): boolean {
-  return Boolean(allowed) && arg === allowed;
+  if (!url) return "ask";
+  const sent = method ?? (body ? "POST" : "GET");
+  if (sent === "GET" || sent === "HEAD") return body ? "ask" : "allow";
+  // A write: only what the person put on this run's allowlist, and never with -I, which would make it a HEAD in name only.
+  if (args.some((x) => x === "--head" || (/^-[A-Za-z0-9#]+$/.test(x) && x.includes("I")))) return "ask";
+  return writeAllowed(sent, target, ctx) ? "allow" : "ask";
 }
 
 /** True if `arg` is an http(s) URL for exactly the in-scope origin, no userinfo. */
@@ -937,6 +994,8 @@ export interface ReconSessionUse {
   headers?: string[];
   /** Removes the files. Called when the run ends. */
   cleanup: () => void;
+  /** A second account's session for the same target, when one is held: what access-control tests compare against. */
+  second?: { cookieFile?: string; headerFile?: string; capturedAt: number; cookies: number; authorization: boolean; headers?: string[] };
 }
 
 /** A finding an earlier run on the same target verified, as the next run is told about it. */

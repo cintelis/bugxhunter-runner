@@ -86,7 +86,13 @@ export function sessionSummary(s: Pick<ReconSessionInfo, "capturedAt" | "cookies
 /** One line when the run was given a logged-in session. */
 export function sessionNote(r: Pick<ReconState, "session">): string | null {
   if (!r.session) return null;
-  return `Tested with a logged-in session (${sessionParts(r.session)}, captured ${minute(r.session.capturedAt)}).`;
+  const second = r.session.second ? " A second account was given for access-control tests." : "";
+  return `Tested with a logged-in session (${sessionParts(r.session)}, captured ${minute(r.session.capturedAt)}).${second}`;
+}
+
+/** One line when the run had a write allowlist: what it could change without asking. */
+export function writesNote(r: Pick<ReconState, "writes">): string | null {
+  return r.writes?.length ? `Writes allowed without asking: ${r.writes.join(", ")}.` : null;
 }
 
 /** One line when the run started from what earlier runs verified. */

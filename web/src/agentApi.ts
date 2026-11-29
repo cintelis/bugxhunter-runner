@@ -213,6 +213,8 @@ export async function reconStart(body: {
   useMemory?: boolean;
   /** Whether to give the run the logged-in session captured for this target (on unless turned off). */
   useSession?: boolean;
+  /** The write allowlist, one rule a line: state-changing requests the run may send without asking. */
+  writes?: string;
   /** "retest": re-check what is remembered about the target instead of exploring it. */
   mode?: "retest";
 }): Promise<ReconState> {
@@ -245,19 +247,19 @@ export async function reconBatchStop(id: string): Promise<ReconBatchState | null
 }
 
 /** The logged-in session held for a target (counts and dates only), or null. */
-export async function reconSessionGet(scope: string): Promise<ReconSessionInfo | null> {
-  const r = await fetch(`/api/agent/recon/session?scope=${encodeURIComponent(scope)}`);
+export async function reconSessionGet(scope: string, account: "a" | "b" = "a"): Promise<ReconSessionInfo | null> {
+  const r = await fetch(`/api/agent/recon/session?scope=${encodeURIComponent(scope)}&account=${account}`);
   return r.ok ? ((await r.json()).session ?? null) : null;
 }
 
-export async function reconSessionForget(scope: string): Promise<void> {
-  const r = await fetch(`/api/agent/recon/session?scope=${encodeURIComponent(scope)}`, { method: "DELETE", headers: json() });
+export async function reconSessionForget(scope: string, account: "a" | "b" = "a"): Promise<void> {
+  const r = await fetch(`/api/agent/recon/session?scope=${encodeURIComponent(scope)}&account=${account}`, { method: "DELETE", headers: json() });
   if (!r.ok) throw new Error((await errMsg(r)) || `Could not forget the session (${r.status})`);
 }
 
 /** A single-use pairing code for the browser extension, good for this target for ten minutes. */
-export async function reconSessionPair(scope: string): Promise<ReconPairing> {
-  const r = await fetch("/api/agent/recon/session/pair", { method: "POST", headers: json(), body: JSON.stringify({ scope }) });
+export async function reconSessionPair(scope: string, account: "a" | "b" = "a"): Promise<ReconPairing> {
+  const r = await fetch("/api/agent/recon/session/pair", { method: "POST", headers: json(), body: JSON.stringify({ scope, account }) });
   if (!r.ok) throw new Error((await errMsg(r)) || `Could not make a pairing code (${r.status})`);
   return r.json();
 }

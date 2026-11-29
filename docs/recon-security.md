@@ -43,6 +43,19 @@ them under bash or sh; the cmd.exe cases above are what it found. The allowlist:
 
 - a **`curl` GET/HEAD to exactly the in-scope origin** — host **and** port checked with the WHATWG
   `URL` parser, no userinfo, no redirects (`-L`), flags from a positive allowlist (unknown flag → ask);
+- **a `curl` write on the run's allowlist.** A run starts with a list of `METHOD /path` rules
+  the person typed (none by default; then no write is ever auto-allowed). `-X` with `POST`,
+  `PUT`, `PATCH` or `DELETE` is allowed only when the list is not empty and a rule has that
+  method and that path: exact, or by prefix when the rule ends in `*`. The path compared is
+  the WHATWG parser's `pathname` (so `..` is already resolved), and it asks when it holds a
+  `%`, a `;` or `//`, where server and parser may disagree about the path. One body at most,
+  through `-d`/`--data` (a leading `@`, which reads a file, asks) or `--data-raw`, up to 4,096
+  characters; `--data-binary`, `--data-urlencode`, `-F`, `-T` and `--json` are on no list.
+  `-I` with a write asks, and so does `-X` given twice. A rule is a path on the in-scope
+  origin only: the URL check is unchanged. Limits: a prefix rule allows every path under it,
+  and a rule says nothing about the body, so what a listed write changes is the person's
+  judgement when they list it; the executor's instructions (one write per hypothesis,
+  harmless values, never delete) are a prompt, not a control;
 - **`nmap`** to the in-scope host without NSE/file-output/aggressive flags;
 - **`nuclei`, `httpx`, `katana`** as a first stage, each in one shape: exactly one target, a URL
   of the in-scope origin (a comma in it asks: these tools split a target on commas, and read a
@@ -179,6 +192,13 @@ You never *lose* protection by staying in Monitor; Enforce only adds the network
   fresh hypothesis. It is a prompt, nothing more: the step it leads to goes through the same gate
   and the same scope, and a path shown this way is ruled on by `recon-verify` and held to the
   same code rules as a path from the chain pass.
+- **Two accounts.** A second session for a target is kept, sealed and handed to a run exactly as
+  the first: its own pairing code, its own record, its own two files (`cookies-b.txt`,
+  `headers-b.txt`) in the run's folder. The gate lets `curl` read either account's files and
+  asks when one command names both. A second capture that carries the same login as the first
+  (the same `Authorization` value, or the same cookies by name and value) is refused, because
+  a comparison between two copies of one account would report every object as readable by
+  "the other user".
 - **A captured session is a credential, and is handled as one.**
   - *Getting it in.* `POST /api/capture/session` is the one API route that needs no sign-in. It
     needs a pairing code instead: 24 random bytes, issued to a signed-in person for one target,

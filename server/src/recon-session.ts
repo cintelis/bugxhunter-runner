@@ -59,7 +59,14 @@ export interface CapturedSession {
   authorization?: string;
   /** Custom login headers the app sent besides Authorization (X-Auth-Token, X-CSRF-Token, …), names in lower case. */
   headers?: { name: string; value: string }[];
+  /** Set on the second account's session ("b"). Absent on the first, as on every session kept before there were two. */
+  slot?: "b";
 }
+
+/** Which of a target's two accounts a session belongs to: the first ("a") or the second ("b"). */
+export type SessionSlot = "a" | "b";
+export const slotOf = (v: unknown): SessionSlot => (v === "b" ? "b" : "a");
+const slotIs = (s: CapturedSession, slot: SessionSlot) => (s.slot ?? "a") === slot;
 
 const MAX_HEADERS = 8;
 /** The custom headers a capture may carry: the same rule the extension applies, checked again here. */
@@ -133,12 +140,12 @@ export function parseCapture(raw: unknown, scope: string, now = Date.now()): Cap
 
 /* ─────────────── pairing codes ─────────────── */
 
-interface Pairing { scope: string; target: string; expiresAt: number }
+interface Pairing { scope: string; target: string; expiresAt: number; slot: SessionSlot }
 const pairings = new Map<string, Pairing>();
 const digest = (token: string) => crypto.createHash("sha256").update(token).digest("hex");
 
 /** A single-use code the extension sends a session with. Good for one target, for ten minutes. */
-export function issuePairing(scope: string, now = Date.now()): { token: string; target: string; expiresAt: number } {
+export function issuePairing(scope: string, now = Date.now(), slot: SessionSlot = "a"): { token: string; target: string; expiresAt: number } {
   const target = key(scope);
   if (!target) throw httpError(400, "scope must be one host or URL");
   if (!isInitialised()) throw httpError(409, "Set up the vault (sidebar → keys) first: a captured session is encrypted with it.");
@@ -147,7 +154,7 @@ export function issuePairing(scope: string, now = Date.now()): { token: string; 
   while (pairings.size >= MAX_PAIRINGS) pairings.delete(pairings.keys().next().value!);
   const token = crypto.randomBytes(24).toString("base64url");
   const expiresAt = now + PAIRING_TTL_MS;
-  pairings.set(digest(token), { scope: scope.trim(), target, expiresAt });
+  pairings.set(digest(token), { scope: scope.trim(), target, expiresAt, slot });
   audit("recon.session.pairing", {});
   return { token, target, expiresAt };
 }
@@ -162,6 +169,13 @@ export function redeem(token: unknown, raw: unknown, now = Date.now()): ReconSes
     throw httpError(401, "That pairing code is not valid or has expired. Get a new one in BugXHunter's recon dialog.");
   }
   const session = parseCapture(raw, p.scope, now); // a bad capture leaves the code usable: fix and resend
+  if (p.slot === "b") session.slot = "b";
+  // Two captures of one login would make every comparison between the accounts say "B can read A's data".
+  const other = find(p.scope, p.slot === "b" ? "a" : "b");
+  if (other && sameLogin(other, session)) {
+    audit("recon.session.refused", { reason: "same-login" });
+    throw httpError(400, "This is the same login as the other account held for this target. Log in as a different account (a second browser profile keeps the first one logged in) and send again.");
+  }
   save(session);
   pairings.delete(id);
   audit("recon.session.captured", { cookies: session.cookies.length, authorization: Boolean(session.authorization), headers: headerNames(session) });
@@ -194,9 +208,20 @@ function stored(): { id: string; session: CapturedSession }[] {
   return out;
 }
 
+/** Do two captures carry the same login: the same Authorization value, or the same cookies by name and value? */
+function sameLogin(a: CapturedSession, b: CapturedSession): boolean {
+  if (a.authorization && b.authorization) return a.authorization === b.authorization;
+  if (a.authorization || b.authorization) return false;
+  return a.cookies.length > 0 && sameCookies(a, b);
+}
+function sameCookies(a: CapturedSession, b: CapturedSession): boolean {
+  const line = (s: CapturedSession) => s.cookies.map((c) => `${c.name}=${c.value}`).sort().join("\n");
+  return line(a) === line(b);
+}
+
 function save(session: CapturedSession): void {
   const all = stored();
-  const prev = all.find((s) => s.session.target === session.target);
+  const prev = all.find((s) => s.session.target === session.target && slotIs(s.session, session.slot ?? "a"));
   if (!prev && all.length >= MAX_TARGETS) throw httpError(409, `Sessions for up to ${MAX_TARGETS} targets are kept; forget some first.`);
   const id = prev?.id ?? crypto.randomBytes(12).toString("hex");
   const record: SessionFile = { v: 1, id, body: sealData(JSON.stringify(session), aad(id)) };
@@ -218,21 +243,21 @@ function info(s: CapturedSession): ReconSessionInfo {
   };
 }
 
-function find(scope: string): CapturedSession | undefined {
+function find(scope: string, slot: SessionSlot = "a"): CapturedSession | undefined {
   const target = key(scope);
-  return target ? stored().find((s) => s.session.target === target)?.session : undefined;
+  return target ? stored().find((s) => s.session.target === target && slotIs(s.session, slot))?.session : undefined;
 }
 
 /** What is held for a target, without any value. Throws 503 while the vault is locked. */
-export function sessionInfo(scope: string): ReconSessionInfo | null {
-  const s = find(scope);
+export function sessionInfo(scope: string, slot: SessionSlot = "a"): ReconSessionInfo | null {
+  const s = find(scope, slot);
   return s ? info(s) : null;
 }
 
 /** Forget the session held for a target. */
-export function forgetSession(scope: string): boolean {
+export function forgetSession(scope: string, slot: SessionSlot = "a"): boolean {
   const target = key(scope);
-  const hit = target ? stored().find((s) => s.session.target === target) : undefined;
+  const hit = target ? stored().find((s) => s.session.target === target && slotIs(s.session, slot)) : undefined;
   if (!hit) return false;
   fs.rmSync(file(hit.id), { force: true });
   audit("recon.session.forgotten", {});
@@ -292,5 +317,24 @@ export function materialise(scope: string, directory: string, now = Date.now()):
     use.headerFile = `${rel}/headers.txt`;
   }
   audit("recon.session.used", { cookies: live.length, authorization: Boolean(s.authorization), headers: headerNames(s) });
+  // The second account, when one is held: the same two files under other names, for the access-control comparison.
+  let b: CapturedSession | undefined;
+  try { b = find(scope, "b"); } catch { b = undefined; }
+  if (b) {
+    const liveB = b.cookies.filter((c) => c.expires === undefined || c.expires * 1000 > now);
+    const linesB = [...(b.authorization ? [`Authorization: ${b.authorization}`] : []), ...(b.headers ?? []).map((h) => `${h.name}: ${h.value}`)];
+    if (liveB.length || linesB.length) {
+      use.second = { capturedAt: b.capturedAt, cookies: liveB.length, authorization: Boolean(b.authorization), ...(b.headers?.length ? { headers: headerNames(b) } : {}) };
+      if (liveB.length) {
+        fs.writeFileSync(path.join(folder, "cookies-b.txt"), cookieJar(liveB, now), { mode: 0o600 });
+        use.second.cookieFile = `${rel}/cookies-b.txt`;
+      }
+      if (linesB.length) {
+        fs.writeFileSync(path.join(folder, "headers-b.txt"), linesB.join("\n") + "\n", { mode: 0o600 });
+        use.second.headerFile = `${rel}/headers-b.txt`;
+      }
+      audit("recon.session.used", { account: "b", cookies: liveB.length, authorization: Boolean(b.authorization), headers: headerNames(b) });
+    }
+  }
   return use;
 }
