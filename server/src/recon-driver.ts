@@ -26,6 +26,7 @@ import {
 } from "./recon.js";
 import { NUCLEI_TEMPLATES, writeRuleText, type WriteRule } from "./recon.js";
 import { readQuotes, type Proof } from "./recon-evidence.js";
+import { readClaim } from "./recon-checks.js";
 import { MAX_COMPONENTS, componentKey, parseComponents, type LookupResult, type ReconComponent, type ReconKnownVuln } from "./recon-cve.js";
 
 type Severity = ReconFinding["severity"];
@@ -689,10 +690,12 @@ export function parseVerifierFindings(text: string, env: EnvFidelity["kind"]): R
     const repro = clipText(get(o, "repro"), 4000);
     if (!verdict || !severity || !repro) continue;
     const quotes = readQuotes(get(o, "quotes"));
+    const claim = readClaim(get(o, "check"));
     out.push({
       title: clipText(get(o, "title"), 200) ?? repro.slice(0, 80),
       severity, verdict, repro, env,
       ...(quotes.length ? { quotes } : {}),
+      ...(claim ? { claim } : {}),
       standardId: clipText(get(o, "standard_id") ?? get(o, "standardId"), 60),
       prodCaveat: clipText(get(o, "prod_caveat") ?? get(o, "prodCaveat"), 1000),
     });

@@ -201,6 +201,19 @@ You never *lose* protection by staying in Monitor; Enforce only adds the network
   fresh hypothesis. It is a prompt, nothing more: the step it leads to goes through the same gate
   and the same scope, and a path shown this way is ruled on by `recon-verify` and held to the
   same code rules as a path from the chain pass.
+- **Confirmation checks (recon-checks.ts).** For six kinds of finding the program decides for
+  itself whether this run's requests and responses show it: the verifier supplies only the
+  kind and the value. The record is each shell command with its output, from the agent's
+  event stream; a request is read with the gate's own tokenizer, and only requests to the
+  in-scope host count. A model cannot mark a finding confirmed: a `result` in its claim is
+  not read. Nor can it stage a response: an exchange counts only when the command is one
+  plain curl read of the target, in the form the gate allows by itself and with no pipe. A
+  pipe could rewrite the output, a filter could drop the blank line between headers and a
+  body that imitates one, and `-w`, `-o` or `-D` change what is printed; a command a person
+  approved by hand is left out for the same reason. So a write, even one on the run's
+  allowlist, cannot be the basis of a check. What a model can still do is send a real
+  request that makes the rule hold for a harmless reason, which is why `confirmed` is shown
+  with the reason and not as a verdict.
 - **Two accounts.** A second session for a target is kept, sealed and handed to a run exactly as
   the first: its own pairing code, its own record, its own two files (`cookies-b.txt`,
   `headers-b.txt`) in the run's folder. The gate lets `curl` read either account's files and

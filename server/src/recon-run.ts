@@ -26,6 +26,7 @@ import {
 import { activeProfileName, originOf, reconAgents, type EnvFidelity, type ReconChain, type ReconFinding, type ReconHarness, type ReconRecall, type ReconSessionUse, type PriorFinding, type ReconRetest, type ReconLead, type WriteRule, writeRuleText } from "./recon.js";
 import { httpError } from "./errors.js";
 import { EvidenceLog, type Proof } from "./recon-evidence.js";
+import { ExchangeLog, runCheck, readClaim, type CheckContext } from "./recon-checks.js";
 import type { LookupResult, ReconComponent, ReconKnownVuln } from "./recon-cve.js";
 
 /** The agent the driver prompts, and the subagent whose replies are verdicts. */
@@ -109,6 +110,8 @@ export class OpencodeReconRunner implements ReconSessionRunner {
   private readonly verified = new Set<string>();
   /** What the run's shell commands really returned, from the event stream: what quotes are held to. */
   readonly evidence = new EvidenceLog();
+  /** The same commands with what each returned, kept apart: what a confirmation check is run over. */
+  readonly exchanges = new ExchangeLog();
   private readonly recorded = new Set<string>();
   private readonly capped = new Map<string, number>();
 
@@ -117,6 +120,8 @@ export class OpencodeReconRunner implements ReconSessionRunner {
     private readonly sessionID: string,
     private readonly env: EnvFidelity["kind"],
     private readonly onGate: (r: GateRecord) => void = () => {},
+    /** The scope and the session files, so a check can tell which requests were the target's and as which account. */
+    private readonly checkContext: CheckContext = {},
   ) {
     this.family = new Set([sessionID]);
   }
@@ -282,6 +287,8 @@ export class OpencodeReconRunner implements ReconSessionRunner {
     if (part.tool === "bash" && part.callID && typeof st.output === "string" && !this.recorded.has(part.callID)) {
       this.recorded.add(part.callID);
       this.evidence.add(st.output);
+      const command = obj(st.input).command;
+      if (typeof command === "string") this.exchanges.add(command, st.output);
     }
     if (part.sessionID !== this.sessionID || !this.turn) return;
     this.turn.toolsCompleted.add(part.callID);
@@ -290,7 +297,11 @@ export class OpencodeReconRunner implements ReconSessionRunner {
     const input = obj(st.input);
     if ((input.subagent_type ?? input.agent) !== VERIFY_AGENT || typeof st.output !== "string") return;
     this.verified.add(part.callID);
-    this.turn.findings.push(...parseVerifierFindings(st.output, this.env).map((f) => ({ ...f, proof: this.evidence.check(f.quotes) })));
+    this.turn.findings.push(...parseVerifierFindings(st.output, this.env).map(({ claim, ...f }) => {
+      // The verifier names the kind; whether this run's requests and responses show it is decided here.
+      const known = readClaim(claim);
+      return { ...f, proof: this.evidence.check(f.quotes), ...(known ? { check: runCheck(known, this.exchanges.all(), this.checkContext) } : {}) };
+    }));
     this.turn.verifierOutputs.push(st.output);
   }
 
@@ -402,7 +413,8 @@ export async function startRecon(o: ReconStart): Promise<ReconState> {
     throw httpError(409, `The agent server has no instructions for ${bare.join(", ")}, so a run would record nothing. Its opencode.json is older than this version: in Docker, look for a compose override that mounts its own opencode.json over the image's, and remove or update it.`);
   }
   const runner = new OpencodeReconRunner(o.backend, o.sessionID, o.env.kind,
-    (r) => o.log?.("recon.gate", { ...r, root: o.sessionID }));
+    (r) => o.log?.("recon.gate", { ...r, root: o.sessionID }),
+    { scopeHost: originOf(scope).host, cookieFile: o.session?.cookieFile, headerFile: o.session?.headerFile, cookieFileB: o.session?.second?.cookieFile, headerFileB: o.session?.second?.headerFile });
   const state: ReconState = {
     sessionID: o.sessionID, scope, objective, env: o.env, profile: activeProfileName(),
     status: "running", rounds: 0, maxRounds: harness.maxRounds!, tokens: 0, budgetTokens: harness.budgetTokens!,

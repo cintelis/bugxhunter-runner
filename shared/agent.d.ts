@@ -201,6 +201,12 @@ export interface ReconFinding {
    * found), `unmatched` (one was not), `unquoted` (none given). Absent on older findings.
    */
   proof?: "quoted" | "unmatched" | "unquoted";
+  /**
+   * For a kind of weakness the program can test for itself (an open redirect, reflected
+   * input, CORS with credentials, a missing header, a cookie flag, cross-account access):
+   * whether this run's own requests and responses show it. Absent for any other kind.
+   */
+  check?: { kind: string; result: "confirmed" | "not-shown"; why: string };
 }
 
 /**

@@ -238,6 +238,34 @@ describe("OpencodeReconRunner — one turn against a scripted event stream", () 
     expect(runner.proof(["HTTP/1.1 200 OK"])).toBe("quoted");
   });
 
+  it("tests a finding of a known kind itself, on what the run's commands sent and got back", async () => {
+    const f = fakeBackend();
+    const runner = new OpencodeReconRunner(f.backend, ROOT, "staging", () => {}, { scopeHost: "target" });
+    await runner.start();
+    const { emit } = f;
+    const turn = runner.runTurn({ prompt: "go", model: "m", gate });
+    const verdict = (title: string, check: unknown) => JSON.stringify({ title, verdict: "real", severity: "medium", repro: "r", quotes: [], check });
+    await emit(
+      assistant("m1"),
+      { type: "session.created", properties: { info: { id: "ses_kid", parentID: ROOT } } },
+      // The verifier's own reproduction, in its subagent session.
+      tool("b1", "bash", "completed", { command: 'curl -s -i "http://target/login?returnTo=https%3A%2F%2Fexample.org%2Fx"' }, "HTTP/1.1 302 Found\r\nLocation: https://example.org/x\r\n\r\n", "ses_kid"),
+      tool("b2", "bash", "completed", { command: 'curl -s -i "http://target/go?u=https%3A%2F%2Fexample.net%2F"' }, "HTTP/1.1 302 Found\r\nLocation: /home\r\n\r\n", "ses_kid"),
+      tool("v1", "task", "completed", { subagent_type: "recon-verify" }, verdict("Redirect", { kind: "open-redirect", value: "https://example.org/x" })),
+      tool("v2", "task", "completed", { subagent_type: "recon-verify" }, verdict("Claimed, not shown", { kind: "open-redirect", value: "https://example.net/" })),
+      tool("v3", "task", "completed", { subagent_type: "recon-verify" }, verdict("Another kind", { kind: "sql-injection", value: "x" })),
+      tool("v4", "task", "completed", { subagent_type: "recon-verify" }, verdict("Says it is confirmed", { kind: "open-redirect", value: "https://nowhere.example/", result: "confirmed" })),
+      idle(),
+    );
+    const res = await turn;
+    expect(res.findings.map((f) => [f.title, f.check?.result])).toEqual([
+      ["Redirect", "confirmed"], ["Claimed, not shown", "not-shown"], ["Another kind", undefined], ["Says it is confirmed", "not-shown"],
+    ]);
+    expect(res.findings[0].check?.why).toContain("example.org");
+    expect(res.findings.every((f) => !("claim" in f))).toBe(true); // the claim is not kept once it has been tested
+    expect(runner.exchanges.size).toBe(2);
+  });
+
   it("stop aborts the turn in OpenCode and fails it", async () => {
     const { runner, emit, aborted } = await started();
     const turn = runner.runTurn({ prompt: "go", model: "m", gate }).catch((e: Error) => e.message);

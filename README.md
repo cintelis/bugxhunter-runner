@@ -451,6 +451,7 @@ and what counts as a finding. The security model is in
 |---|---|
 | Test one target | [A run](#a-run) |
 | Know a finding rests on a real response | [The evidence check](#the-evidence-check) |
+| Have the program itself confirm the kinds of finding it can test | [Confirmation checks](#confirmation-checks) |
 | See how findings combine | [Attack paths](#attack-paths) |
 | Start from what scanners see before the model spends a token on guessing | [Scanner first pass](#scanner-first-pass) |
 | Check what the target runs against today's known vulnerabilities | [Known vulnerabilities](#known-vulnerabilities) |
@@ -546,6 +547,37 @@ path that stops (a write you declined, a step that did not work, the rounds runn
 The chain pass does not run after an error, rate limits or a stop. It spends what is left of
 the token budget and no more: once a run has two findings, the main loop leaves 15% of the
 budget for it. The start dialog has a checkbox to leave the chain pass out of a run.
+
+### Confirmation checks
+
+The verifier is a model. The [evidence check](#the-evidence-check) proves that the text it
+quotes was really returned; it cannot prove the text means what the verifier says. For six
+kinds of weakness the meaning is mechanical, so the program tests them itself, on what this
+run's shell commands really sent and received (read from the agent's event stream, never
+from anything a model wrote):
+
+| Kind | Confirmed when |
+|---|---|
+| Open redirect | a request that carried the supplied URL got a 3xx whose `Location` is on that URL's host, and that host is not the target |
+| Reflected input | a request that carried the supplied string (it must contain `<`, `>` or a quote) got an HTML response with the string in it unencoded |
+| CORS with credentials | a request that sent a foreign `Origin` got that origin back in `Access-Control-Allow-Origin` with `Access-Control-Allow-Credentials: true` |
+| Missing header | a 2xx response with its headers in the record lacks the named security header |
+| Cookie flag | a `Set-Cookie` for the named cookie lacks `HttpOnly`, `Secure` or `SameSite` |
+| Cross-account access | the same request, sent as each of the [two accounts](#two-accounts), returned the same private value to both, and a logged-out request did not get it |
+
+The verifier names the kind and the value it used; it does not decide the outcome, and a
+verdict that says "confirmed" is ignored. A finding then carries one of two badges:
+**confirmed by check** (the rule held on a real exchange of this run) or **check not shown**
+(no exchange shows it, with the reason: usually a request sent without `-i`, so the status
+and headers are not in the record). *Not shown* does not reject the finding. It tells you it
+rests on the verifier's reading alone. A finding of any other kind has no check badge.
+
+What a check does not prove: that a browser would run reflected input, that the value in a
+cross-account finding is private to one of the accounts (the program sees both got it; whose
+it is rests on the verifier), or that a missing header matters on that page. A check sends
+nothing: it reads the record, and counts only requests sent as one plain `curl` read with no
+pipe, in the form the gate allows by itself. A response that went through a filter, or came
+from a command you approved by hand, or from a write, is not counted.
 
 ### Scanner first pass
 

@@ -12,7 +12,7 @@ import { reconMemoryForget, reconMemoryGet, reconSessionForget, reconSessionGet,
 import { Dialog } from "./Dialog";
 import { formatTokens } from "./format";
 import {
-  chainPassNote, keptNote, memoryNote, memorySummary, pathsUsing, progressLabel, proofBadge, RETEST_LABEL, splitLeads, targetLines, retestStopReason, retestSummary,
+  chainPassNote, keptNote, memoryNote, memorySummary, pathsUsing, progressLabel, checkBadge, proofBadge, RETEST_LABEL, splitLeads, targetLines, retestStopReason, retestSummary,
   sessionNote, sessionSummary, splitPaths, stoppedAt, writesNote,
 } from "./reconView";
 import type { ReconChain, ReconEnv, ReconFinding, ReconMemoryTarget, ReconPairing, ReconRetest, ReconSessionInfo, ReconState } from "../../shared/agent";
@@ -453,6 +453,11 @@ function KnownList({ recon }: { recon: ReconState }) {
   );
 }
 
+function CheckBadge({ check }: { check: ReconFinding["check"] }) {
+  const b = checkBadge(check);
+  return b ? <span className={`badge proof-${b.kind}`} title={b.title}>{b.text}</span> : null;
+}
+
 function ProofBadge({ proof }: { proof: ReconFinding["proof"] }) {
   const b = proofBadge(proof);
   return b ? <span className={`badge proof-${b.kind}`} title={b.title}>{b.text}</span> : null;
@@ -518,6 +523,7 @@ function FindingCard({ f, paths }: { f: ReconFinding; paths: string[] }) {
         {f.standardId && <span className="badge">{f.standardId}</span>}
         {f.verdict === "config-dependent" && <span className="badge sev-medium">config-dependent</span>}
         <ProofBadge proof={f.proof} />
+        <CheckBadge check={f.check} />
         {paths.length > 0 && <span className="recon-in-paths" title="Attack paths that build on this finding">in {paths.join(", ")}</span>}
       </div>
       <pre className="recon-repro">{f.repro}</pre>
