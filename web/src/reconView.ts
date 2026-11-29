@@ -45,6 +45,12 @@ export function checkBadge(check: { kind: string; result: "confirmed" | "not-sho
     : { text: `check not shown: ${name}`, kind: "warn", title: `The program could not see this in the run's own requests and responses: ${check.why}. The finding rests on the verifier's reading.` };
 }
 
+/** A worker's area as a short label: the part before the first colon, or the first few words. */
+export function areaName(area: string): string {
+  const head = area.split(":")[0].trim();
+  return head.length <= 48 ? head : `${head.split(/\s+/).slice(0, 5).join(" ")}…`;
+}
+
 /** The leads a run still has open, and how many it closed. */
 export function splitLeads(leads: readonly { status: "open" | "closed" }[] | undefined): { open: number; closed: number } {
   const all = leads ?? [];

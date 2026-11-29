@@ -229,6 +229,10 @@ export async function reconStart(body: {
 export async function reconBatchStart(body: {
   directory: string; targets: string[]; objective: string; env: ReconEnv; authorised: true;
   maxWorkers?: number; totalBudgetTokens?: number; chainPass?: { enabled: boolean };
+  /** Split the one target given into areas, one worker each: `true` for the built-in areas. */
+  areas?: true | string[];
+  /** For a split target only: the write allowlist, and whether to use what is remembered and captured. */
+  writes?: string; useMemory?: boolean; useSession?: boolean;
 }): Promise<ReconBatchState> {
   const r = await fetch("/api/agent/recon/batch", { method: "POST", headers: json(), body: JSON.stringify(body) });
   if (!r.ok) throw new Error((await errMsg(r)) || `Could not start the batch (${r.status})`);

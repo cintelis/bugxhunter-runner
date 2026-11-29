@@ -360,10 +360,15 @@ export function AgentPanel({
   async function startRecon(req: ReconRequest) {
     setError(null);
     setNotice(null);
-    if (req.targets && req.targets.length > 1) {
+    if ((req.targets && req.targets.length > 1) || req.split) {
       // Each worker gets a session of its own; this one stays as it is.
-      const b = await reconBatchStart({
-        directory, targets: req.targets, objective: req.objective, env: req.env, authorised: true,
+      const b = await reconBatchStart(req.split ? {
+        // One target, split by area: the workers share its session, its memory and its write allowlist.
+        directory, targets: [req.scope], areas: true, objective: req.objective, env: req.env, authorised: true,
+        maxWorkers: 4, chainPass: req.chainPass, useMemory: req.useMemory, useSession: req.useSession,
+        ...(req.writes ? { writes: req.writes } : {}),
+      } : {
+        directory, targets: req.targets!, objective: req.objective, env: req.env, authorised: true,
         maxWorkers: req.maxWorkers, totalBudgetTokens: req.totalBudgetTokens, chainPass: req.chainPass,
       });
       setBatch(b);

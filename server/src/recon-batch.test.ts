@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ReconState } from "../../shared/agent.js";
-import { batchState, clearBatches, MIN_WORKER_BUDGET, parseTargets, resolveWorkers, startBatch, stopBatch, type BatchDeps } from "./recon-batch.js";
+import { areaObjective, batchState, clearBatches, DEFAULT_AREAS, MIN_WORKER_BUDGET, parseAreas, parseTargets, resolveWorkers, startBatch, stopBatch, type BatchDeps, type WorkerArea } from "./recon-batch.js";
 
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
@@ -189,5 +189,55 @@ describe("stopping a batch", () => {
     await tick(); await stopping; await tick();
     expect(w.stopped).toEqual(["ses_1"]);
     expect(batchState(batch.id)!).toMatchObject({ status: "finished", stopped: true, workers: [{ status: "finished", recon: { stopped: "aborted" } }] });
+  });
+});
+
+describe("one target split by area", () => {
+  afterEach(() => clearBatches());
+
+  it("reads the areas: the built-in four, or the person's own, and refuses one or too many", () => {
+    expect(parseAreas(true)).toEqual([...DEFAULT_AREAS]);
+    expect(parseAreas(undefined)).toEqual([]);
+    expect(parseAreas("  the  API \n\nthe admin pages\nthe API")).toEqual(["the API", "the admin pages"]);
+    expect(() => parseAreas(["only one"])).toThrow(/at least two/);
+    expect(() => parseAreas(Array.from({ length: 7 }, (_, i) => `area ${i}`))).toThrow(/Up to 6/);
+  });
+
+  it("tells a worker its area, that others have theirs, and to pass on what is not its own", () => {
+    const o = areaObjective("find what an attacker could do ", { text: "Access control: x", index: 1, of: 4 });
+    expect(o.startsWith("find what an attacker could do\n\nYOUR AREA")).toBe(true);
+    expect(o).toContain("Yours (2 of 4): Access control: x");
+    expect(o).toContain("RECON-LEAD");
+  });
+
+  it("starts one worker per area on the same target, each told which it is, under the worker cap and the budget", async () => {
+    const started: { target: string; budget: number; area?: WorkerArea; done: () => void }[] = [];
+    const deps: BatchDeps = {
+      async startWorker(target, budget, onFinished, area) {
+        const sessionID = `ses_${started.length + 1}`;
+        started.push({ target, budget, area, done: () => onFinished({ sessionID, scope: target, objective: "o", env: { kind: "staging", divergences: "d" }, profile: "p",
+          status: "finished", stopped: "done", rounds: 1, maxRounds: 80, tokens: 30_000, budgetTokens: budget, gate: { allowed: 0, asked: 0, denied: 0 }, findings: [], startedAt: 0 }) });
+        return { sessionID };
+      },
+      async stopWorker() {},
+      workerState: () => null,
+    };
+    const areas = ["A: first", "B: second", "C: third"];
+    const b = startBatch({ targets: ["https://app.example.com"], areas, directory: "/p", maxWorkers: 2, workerBudgetTokens: 50_000, totalBudgetTokens: 120_000, deps });
+    await tick();
+    expect(b.workers.map((w) => [w.target, w.area])).toEqual(areas.map((a) => ["https://app.example.com", a]));
+    expect(started.map((s) => [s.area?.index, s.area?.of, s.area?.text, s.budget])).toEqual([[0, 3, "A: first", 50_000], [1, 3, "B: second", 50_000]]);
+    started[0].done();
+    await tick();
+    // Two workers on one target are told apart: the second still holds its whole budget, so the third gets what is left.
+    expect(started[2]).toMatchObject({ area: { index: 2, of: 3, text: "C: third" }, budget: 120_000 - 30_000 - 50_000 });
+    started[1].done(); started[2].done();
+    await tick();
+    expect(batchState()!.status).toBe("finished");
+  });
+
+  it("is for one target only", () => {
+    const deps: BatchDeps = { async startWorker() { return { sessionID: "s" }; }, async stopWorker() {}, workerState: () => null };
+    expect(() => startBatch({ targets: ["a.example.com", "b.example.com"], areas: ["x", "y"], directory: "/p", workerBudgetTokens: 50_000, deps })).toThrow(/one target/);
   });
 });

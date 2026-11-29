@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  chainPassNote, keptNote, memoryNote, memorySummary, pathsUsing, progressLabel, proofBadge, checkBadge, writesNote, retestStopReason, retestSummary,
+  chainPassNote, keptNote, memoryNote, memorySummary, pathsUsing, progressLabel, proofBadge, checkBadge, writesNote, areaName, retestStopReason, retestSummary,
   batchSummary, sessionNote, sessionSummary, splitLeads, splitPaths, stoppedAt, targetLines, workerNote,
 } from "./reconView";
 import type { ReconChain } from "../../shared/agent";
@@ -126,6 +126,13 @@ describe("retest notes", () => {
     expect(retestStopReason({ mode: "retest", stopped: "done" })).toBe("every remembered finding was retested");
     expect(retestStopReason({ mode: "retest", stopped: "budget" })).toBeNull();
     expect(retestStopReason({ stopped: "done" })).toBeNull();
+  });
+});
+
+describe("areaName", () => {
+  it("is the part before the colon, or the first few words", () => {
+    expect(areaName("Access control: what one user can reach")).toBe("Access control");
+    expect(areaName("everything to do with the reporting API and its exports and its scheduled jobs")).toBe("everything to do with the…");
   });
 });
 
