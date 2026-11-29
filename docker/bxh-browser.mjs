@@ -17,9 +17,15 @@
  *   - a dialog (alert, confirm, prompt) is dismissed and reported: one that carries a marker
  *     the tester supplied is proof that injected script ran.
  *
- * The page is hostile until shown otherwise. So the browser cannot outlive this program
- * (it is killed when this program ends, however it ends), everything is read in a world the
- * page's scripts cannot reach, and the report is printed whatever the page does.
+ * The page is hostile until shown otherwise, and a browser has more ways to reach the
+ * network than a program driving it can watch (two independent reviews each found some). So
+ * the rule about what may leave is not kept inside the browser. The browser is given one way
+ * out, a proxy in this program, and the proxy lets through GET and HEAD to addresses that
+ * are not internal, and nothing else: no other method, no socket upgrade, whatever frame,
+ * worker or feature asked. When this program ends, the proxy ends, and the browser has no
+ * network at all. On top of that the browser is killed when this program ends, everything
+ * is read in a world the page's scripts cannot reach, and the report is printed whatever
+ * the page does.
  *
  * It prints plain text and exits. No dependency beyond Node and a Chromium binary: it talks
  * to the browser over the DevTools protocol itself.
@@ -27,10 +33,17 @@
  *   bxh-browser "<url>" [--cookies <jar>] [--headers <file>] [--wait <seconds>] [--show a,b,c]
  *   --show: any of requests, forms, links, text, console (default: requests,forms,console)
  */
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import crypto from "node:crypto";
+import dns from "node:dns";
 import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import tls from "node:tls";
+import { fileURLToPath } from "node:url";
 
 const SHOWABLE = ["requests", "forms", "links", "text", "console"];
 const MAX_WAIT = 15;
@@ -96,11 +109,28 @@ export function readHeaders(text) {
 
 /** A host name that is this machine, a private network, or a bare name such as another container's. */
 export function isInternalHost(hostname) {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".internal") || h.endsWith(".local")) return true;
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) return /^(?:0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(h);
-  if (h.includes(":")) return h === "::1" || h === "::" || /^f[cd]/.test(h) || /^fe[89ab]/.test(h) || h.startsWith("::ffff:");
+  const h = String(hostname).toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, ""); // `localhost.` is localhost
+  if (h === "localhost" || /\.(?:localhost|internal|local|lan|corp|intranet|svc|home\.arpa)$/.test(h)) return true;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) {
+    return /^(?:0\.|10\.|127\.|169\.254\.|192\.168\.|192\.0\.0\.|198\.1[89]\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|22[4-9]\.|2[3-5]\d\.)/.test(h);
+  }
+  if (h.includes(":")) return h === "::1" || h === "::" || /^f[cd]/.test(h) || /^fe[89ab]/.test(h) || h.startsWith("::ffff:") || h.startsWith("64:ff9b:");
   return !h.includes("."); // a single label: a name only this network resolves
+}
+
+/**
+ * The rule at the network, for one request as the proxy sees it. Pure. `address` is what the
+ * name resolved to: the test is on where the request would really go, so a public-looking
+ * name that points at an internal address is refused like the address itself.
+ */
+export function proxyDecide(req, scope) {
+  const s = new URL(scope);
+  const scopePort = s.port || (s.protocol === "https:" ? "443" : "80");
+  const inScope = `${req.scheme}:` === s.protocol && String(req.host).toLowerCase().replace(/\.+$/, "") === s.hostname.toLowerCase() && String(req.port) === scopePort;
+  if (req.upgrade) return { allow: false, inScope, why: "a socket is not a read" };
+  if (req.method !== "GET" && req.method !== "HEAD") return { allow: false, inScope, why: `${req.method} is not a read` };
+  if (!inScope && (isInternalHost(req.host) || (req.address && isInternalHost(req.address)))) return { allow: false, inScope, why: "an internal address that is not the target" };
+  return { allow: true, inScope };
 }
 
 /**
@@ -137,7 +167,7 @@ export function targetPolicy(type) {
  */
 export const GUARD = `(() => {
   const gone = (name) => function () { try { console.warn("bxh-browser: " + name + " is not available in this browser"); } catch {} throw new DOMException(name + " is disabled", "NotSupportedError"); };
-  for (const name of ["WebSocket", "WebTransport", "RTCPeerConnection", "webkitRTCPeerConnection", "SharedWorker"]) {
+  for (const name of ["WebSocket", "WebSocketStream", "WebTransport", "RTCPeerConnection", "webkitRTCPeerConnection", "SharedWorker"]) {
     try { Object.defineProperty(self, name, { value: gone(name), configurable: false, writable: false }); } catch {}
   }
   try {
@@ -150,9 +180,36 @@ export const GUARD = `(() => {
 export const oneLine = (s, n = 300) => {
   let t;
   try { t = String(s); } catch { t = "(unreadable)"; }
-  t = t.replace(/\s+/g, " ").trim();
+  // Every kind of line break, every control character (a terminal acts on ESC), and the marks that reverse text.
+  t = t.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g, " ").replace(/\s+/g, " ").trim();
   return t.length > n ? `${t.slice(0, n)}…` : t;
 };
+
+const blockedKey = (b) => {
+  let where = String(b.url);
+  try { const u = new URL(b.url); where = `${u.origin}${u.pathname}`; } catch { /* as written */ }
+  return `${b.method} ${where} (${b.why})`;
+};
+
+/**
+ * Keeps what was blocked, one entry a place with a count, so a page cannot fill the list with
+ * noise until the request that matters no longer fits. Reads are capped; a write is always kept.
+ */
+export class BlockedLog {
+  constructor(maxReads = 300, maxWrites = 2000) { this.map = new Map(); this.reads = 0; this.writes = 0; this.total = 0; this.writeTotal = 0; this.dropped = 0; this.maxReads = maxReads; this.maxWrites = maxWrites; }
+  add(b) {
+    if (b.own) { this.own = (this.own ?? 0) + 1; return; }
+    const write = b.method !== "GET" && b.method !== "HEAD";
+    this.total++;
+    if (write) this.writeTotal++;
+    const key = blockedKey(b), had = this.map.get(key);
+    if (had) { had.n++; return; }
+    if (write ? this.writes >= this.maxWrites : this.reads >= this.maxReads) { this.dropped++; return; }
+    if (write) this.writes++; else this.reads++;
+    this.map.set(key, { method: String(b.method), url: String(b.url).slice(0, 2000), why: String(b.why), n: 1 });
+  }
+  list() { return [...this.map.values()]; }
+}
 
 /**
  * The blocked requests for the report. Writes first, and one line for each distinct method
@@ -161,10 +218,8 @@ export const oneLine = (s, n = 300) => {
 export function summariseBlocked(blocked, max = 60) {
   const seen = new Map();
   for (const b of blocked) {
-    let where = b.url;
-    try { const u = new URL(b.url); where = `${u.origin}${u.pathname}`; } catch { /* as written */ }
-    const key = `${b.method} ${where} (${b.why})`;
-    seen.set(key, (seen.get(key) ?? 0) + 1);
+    const key = blockedKey(b);
+    seen.set(key, (seen.get(key) ?? 0) + (b.n ?? 1));
   }
   const rows = [...seen.entries()].map(([text, n]) => ({ text: oneLine(text, 260), n, write: !/^(GET|HEAD) /.test(text) }));
   rows.sort((a, b) => Number(b.write) - Number(a.write));
@@ -200,6 +255,93 @@ class Cdp {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** One key and one certificate for every host: the browser is told to trust that key and no check of the name is needed. */
+function makeCertificate(dir) {
+  const key = path.join(dir, "proxy-key.pem"), cert = path.join(dir, "proxy-cert.pem");
+  execFileSync("/usr/bin/openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=bxh-browser"], { stdio: "ignore" });
+  const certPem = fs.readFileSync(cert), keyPem = fs.readFileSync(key);
+  const spki = crypto.createHash("sha256").update(crypto.createPublicKey(certPem).export({ type: "spki", format: "der" })).digest("base64");
+  return { key: keyPem, cert: certPem, spki };
+}
+
+/** Hosts the browser calls on its own account (updates, safe browsing, sign-in). Refused outright, and not counted against the page. */
+const BROWSER_OWN = new Set(["update.googleapis.com", "clients1.google.com", "clients2.google.com", "clients3.google.com", "clients4.google.com",
+  "clientservices.googleapis.com", "optimizationguide-pa.googleapis.com", "safebrowsing.googleapis.com", "content-autofill.googleapis.com", "accounts.google.com"]);
+export const isBrowserOwn = (host) => { const h = String(host).toLowerCase().replace(/\.+$/, ""); return BROWSER_OWN.has(h) || h.endsWith(".gvt1.com"); };
+
+const HOP = new Set(["connection", "proxy-connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-authorization", "proxy-authenticate"]);
+
+/**
+ * The browser's one way out. A plain request arrives whole; an https one arrives as a tunnel,
+ * which is opened here with the proxy's own certificate so that each request inside it can be
+ * read and judged like a plain one. The real server's certificate is checked on the way out,
+ * except for the target itself (a staging copy with a self-signed one is still the target).
+ */
+export async function startProxy(scope, cert, onBlocked) {
+  const refuse = (res, why) => { try { res.writeHead(403, { "content-type": "text/plain", "x-bxh-blocked": "1" }); res.end(`blocked by bxh-browser: ${why}`); } catch { /* gone */ } };
+  const forward = async (req, res, scheme, host, port, pathAndQuery) => {
+    const shown = `${scheme}://${host}${(scheme === "https" && port === "443") || (scheme === "http" && port === "80") ? "" : `:${port}`}${pathAndQuery}`;
+    let address = net.isIP(host.replace(/^\[|\]$/g, "")) ? host.replace(/^\[|\]$/g, "") : "";
+    if (isBrowserOwn(host)) { onBlocked({ own: true }); return refuse(res, "the browser's own call home"); }
+    const first = proxyDecide({ method: req.method, scheme, host, port, upgrade: Boolean(req.headers.upgrade) }, scope);
+    if (!first.allow) { onBlocked({ method: req.headers.upgrade ? "SOCKET" : req.method, url: shown, why: first.why }); return refuse(res, first.why); }
+    if (!address) {
+      try { address = (await dns.promises.lookup(host.replace(/\.+$/, ""))).address; } catch { res.writeHead(502); return res.end(); }
+    }
+    const d = proxyDecide({ method: req.method, scheme, host, port, address }, scope);
+    if (!d.allow) { onBlocked({ method: req.method, url: shown, why: d.why }); return refuse(res, d.why); }
+    const headers = {};
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      const name = req.rawHeaders[i];
+      if (!HOP.has(name.toLowerCase())) headers[name] = headers[name] === undefined ? req.rawHeaders[i + 1] : [].concat(headers[name], req.rawHeaders[i + 1]);
+    }
+    const up = (scheme === "https" ? https : http).request({
+      host: address, port: Number(port), method: req.method, path: pathAndQuery, headers, agent: false, setHost: false,
+      ...(scheme === "https" ? { servername: net.isIP(host) ? undefined : host.replace(/\.+$/, ""), rejectUnauthorized: !d.inScope } : {}),
+    }, (ur) => {
+      const raw = [];
+      for (let i = 0; i < ur.rawHeaders.length; i += 2) if (!HOP.has(ur.rawHeaders[i].toLowerCase())) raw.push(ur.rawHeaders[i], ur.rawHeaders[i + 1]);
+      try { res.writeHead(ur.statusCode ?? 502, raw); } catch { return ur.destroy(); }
+      ur.pipe(res);
+    });
+    up.setTimeout(30_000, () => up.destroy());
+    up.on("error", () => { try { if (!res.headersSent) res.writeHead(502); res.end(); } catch { /* gone */ } });
+    res.on("close", () => up.destroy());
+    up.end(); // a read has no body
+  };
+  const noSocket = (req, socket, where) => { onBlocked({ method: "SOCKET", url: where, why: "a socket is not a read" }); socket.destroy(); };
+
+  // Requests read out of an opened tunnel.
+  const inner = http.createServer((req, res) => {
+    const t = req.socket.bxh ?? {};
+    void forward(req, res, "https", String(t.host), String(t.port), req.url ?? "/").catch(() => { try { res.destroy(); } catch { /* gone */ } });
+  });
+  inner.on("upgrade", (req, socket) => noSocket(req, socket, `wss://${req.socket.bxh?.host}:${req.socket.bxh?.port}${req.url}`));
+  inner.on("clientError", (_e, socket) => socket.destroy());
+
+  const outer = http.createServer((req, res) => {
+    let u;
+    try { u = new URL(req.url ?? ""); } catch { return refuse(res, "not a proxy request"); }
+    if (u.protocol !== "http:") return refuse(res, `scheme ${u.protocol}`);
+    void forward(req, res, "http", u.hostname, u.port || "80", `${u.pathname}${u.search}`).catch(() => { try { res.destroy(); } catch { /* gone */ } });
+  });
+  outer.on("upgrade", (req, socket) => noSocket(req, socket, String(req.url)));
+  outer.on("clientError", (_e, socket) => socket.destroy());
+  outer.on("connect", (req, socket) => {
+    const m = /^(\[[0-9a-fA-F:.]+\]|[^:]+):(\d{1,5})$/.exec(req.url ?? "");
+    if (!m) return socket.destroy();
+    socket.on("error", () => {});
+    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    // Whatever is spoken inside must be TLS, then HTTP/1.1: a plain-text socket handshake in a tunnel ends here.
+    const secure = new tls.TLSSocket(socket, { isServer: true, key: cert.key, cert: cert.cert, ALPNProtocols: ["http/1.1"] });
+    secure.bxh = { host: m[1].replace(/^\[|\]$/g, ""), port: m[2] };
+    secure.on("error", () => secure.destroy());
+    inner.emit("connection", secure);
+  });
+  await new Promise((resolve, reject) => { outer.once("error", reject); outer.listen(0, "127.0.0.1", resolve); });
+  return { port: outer.address().port, close: () => { try { outer.close(); outer.closeAllConnections?.(); inner.closeAllConnections?.(); } catch { /* closing */ } } };
+}
+
 /** Where Debian and its relatives put Chromium. Fixed places: the browser to run is not something the environment gets to choose. */
 const BROWSERS = ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/lib/chromium/chromium"];
 const findBinary = () => BROWSERS.find((b) => fs.existsSync(b)) ?? "";
@@ -217,7 +359,20 @@ async function main() {
   if (!bin) { process.stderr.write("bxh-browser: this agent image has no browser (chromium was not found)\n"); process.exit(2); }
 
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "bxh-browser-"));
+  const blocked = new BlockedLog();
+  let proxy, cert;
+  try {
+    cert = makeCertificate(profile);
+    proxy = await startProxy(scope, cert, (b) => blocked.add(b));
+  } catch (e) {
+    fs.rmSync(profile, { recursive: true, force: true });
+    process.stderr.write(`bxh-browser: the proxy the browser must go through could not be started (${oneLine(e?.message)})\n`);
+    process.exit(2);
+  }
   const flags = [
+    // The one way out. Loopback goes through it too, QUIC and WebRTC's own UDP are off: nothing has another road.
+    `--proxy-server=http://127.0.0.1:${proxy.port}`, "--proxy-bypass-list=<-loopback>", `--ignore-certificate-errors-spki-list=${cert.spki}`,
+    "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
     "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-extensions", "--mute-audio",
     "--disable-domain-reliability", "--no-pings", "--disable-client-side-phishing-detection", "--disable-default-apps", "--disable-breakpad",
@@ -246,6 +401,7 @@ async function main() {
     try { child.stdin.end(); } catch { /* closed */ }
     await Promise.race([gone, sleep(3000)]);
     try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
+    proxy.close();
     for (let i = 0; i < 5; i++) {
       try { fs.rmSync(profile, { recursive: true, force: true }); break; } catch { await sleep(200); }
     }
@@ -253,7 +409,7 @@ async function main() {
 
   // What is known so far. The report is printed from this whatever happens next.
   const requests = new Map(), order = [];
-  const blocked = [], dialogs = [], logs = [], refused = [], sockets = [];
+  const dialogs = [], logs = [], refused = [], sockets = [];
   const st = { status: 0, navError: "", finalUrl: args.url, title: "", forms: null, links: null, text: null, stopped: "" };
   let printed = false;
   const print = () => {
@@ -267,8 +423,9 @@ async function main() {
     out.push(`sent as: ${cookies.length || extra.length ? `the captured session (${cookies.length} cookie${cookies.length === 1 ? "" : "s"}, ${extra.length} header${extra.length === 1 ? "" : "s"})` : "logged out"}`);
     if (st.stopped) out.push(`STOPPED: ${st.stopped}`);
     out.push("", `DIALOGS (${dialogs.length})${dialogs.length ? "" : ": none opened"}`, ...dialogs.map((d) => `  ${d}`));
-    const writes = blocked.filter((b) => b.method !== "GET" && b.method !== "HEAD").length;
-    out.push("", `BLOCKED (${blocked.length}${writes ? `, ${writes} of them writes` : ""})${blocked.length ? ": the page tried these and they were not sent" : ": nothing"}`, ...summariseBlocked(blocked));
+    out.push("", `BLOCKED (${blocked.total}${blocked.writeTotal ? `, ${blocked.writeTotal} of them writes or sockets` : ""})${blocked.total ? ": the page tried these and they were not sent" : ": nothing"}`, ...summariseBlocked(blocked.list()));
+    if (blocked.dropped) out.push(`  … and ${blocked.dropped} more places than the list holds`);
+    if (blocked.own) out.push(`  (${blocked.own} background call${blocked.own === 1 ? "" : "s"} of the browser's own, to its maker's update hosts, were refused too)`);
     if (refused.length) out.push("", `NOT STARTED (${refused.length}): the page tried to start these and they were not`, ...refused.slice(0, 20).map((r) => `  ${r}`));
     if (sockets.length) out.push("", `NOT READ-ONLY (${sockets.length}): a socket was opened in spite of the guard, and the page was closed at once`, ...sockets.slice(0, 10).map((r) => `  ${r}`));
     if (args.show.includes("requests")) {
@@ -358,7 +515,7 @@ async function main() {
       const req = { url: p.request.url, method: p.request.method, topFrameDocument: top && p.resourceType === "Document" };
       const d = decide(req, scope);
       if (d.action === "block") {
-        if (blocked.length < 2000) blocked.push({ method: String(req.method), url: String(req.url), why: d.why });
+        blocked.add({ method: String(req.method), url: String(req.url), why: d.why });
         void quiet(cdp.send("Fetch.failRequest", { requestId: p.requestId, errorReason: "BlockedByClient" }, sid));
         return;
       }
@@ -378,8 +535,8 @@ async function main() {
     }
     if (method === "Network.requestWillBeSent") {
       const id = `${sid}:${p.requestId}`;
-      if (!requests.has(id) && order.length < 2000) order.push(id);
-      requests.set(id, { method: p.request.method, url: p.request.url });
+      if (!requests.has(id)) { if (order.length >= 2000) return; order.push(id); }
+      requests.set(id, { method: p.request.method, url: String(p.request.url).slice(0, 2000) });
     } else if (method === "Network.responseReceived") {
       const r = requests.get(`${sid}:${p.requestId}`);
       if (r) r.status = p.response.status;
@@ -432,13 +589,13 @@ async function main() {
   const asList = (v) => { try { const x = JSON.parse(String(v)); return Array.isArray(x) ? x : null; } catch { return null; } };
   st.finalUrl = (await read("String(location.href)")) ?? args.url;
   st.title = (await read("String(document.title)")) ?? "";
-  if (args.show.includes("forms")) st.forms = asList(await read(`JSON.stringify([...document.forms].slice(0, 20).map(f => ({ action: String(f.getAttribute('action') || ''), method: String(f.getAttribute('method') || 'get'), fields: [...f.elements].filter(e => e.name).slice(0, 30).map(e => String(e.name) + ':' + String(e.type || e.tagName).toLowerCase()) })))`));
+  if (args.show.includes("forms")) st.forms = asList(await read(`(() => { const attr = (el, n) => String(Element.prototype.getAttribute.call(el, n) || ''); const els = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'elements').get; return JSON.stringify([...document.querySelectorAll('form')].slice(0, 20).map(f => ({ action: attr(f, 'action'), method: attr(f, 'method') || 'get', fields: [...els.call(f)].filter(e => attr(e, 'name')).slice(0, 30).map(e => attr(e, 'name') + ':' + (attr(e, 'type') || String(e.localName))) }))); })()`));
   if (args.show.includes("links")) st.links = asList(await read(`JSON.stringify([...new Set([...document.querySelectorAll('a[href]')].map(a => String(a.href)).filter(h => h.startsWith(location.origin)))].slice(0, 200))`));
   if (args.show.includes("text")) st.text = (await read("String(document.body ? document.body.innerText : '')")) ?? null;
   await end(0);
 }
 
 // Run only as a program: the tests import the pure parts.
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"))) {
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
   main().catch((e) => { process.stderr.write(`bxh-browser: ${e?.message ?? e}\n`); process.exit(2); });
 }

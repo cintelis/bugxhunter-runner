@@ -639,16 +639,17 @@ the URL is the in-scope origin, in the same way as a `curl` read. What makes tha
 built into the tool:
 
 - **It clicks and types nothing.** One page, loaded, read, closed.
-- **Only `GET` and `HEAD` leave the browser**, from the page, from its frames (a frame from
-  another site included) and from its workers. A `POST` the page makes on its own (a GraphQL
-  query, an analytics beacon) is blocked and listed, writes first, so loading a page changes
-  nothing on the target. A page that needs such a call to draw itself will be incomplete.
-- **No other way out.** WebSocket, WebTransport, WebRTC, service workers, shared workers,
-  popups and downloads are off: they are ways to talk to a server, or to keep running, that
-  the request filter cannot read. A page that needs one says so in its console.
-- **Nothing internal.** A page cannot make the browser fetch from the agent's own network
-  (loopback, private ranges, bare names such as another container's), unless that is the
-  target itself.
+- **The browser has one way out, and the rule is kept there.** A browser has more ways to reach
+  the network than a program driving it can watch, so the rule about what may leave is not
+  kept inside it. Chromium is started with a proxy that is part of the tool and nothing else:
+  the proxy lets through `GET` and `HEAD` and refuses every other method and every socket
+  upgrade, whichever frame, worker or browser feature asked. `https` is opened at the proxy
+  with a key made for that one run, so requests inside it are read the same way; the real
+  server's certificate is still checked on the way out, except for the target's own. When
+  the tool ends, the proxy ends, and the browser has no network at all.
+- **Nothing internal.** The proxy looks up each name itself and refuses an address on the
+  agent's own network (loopback, private ranges, other containers), unless it is the target
+  on its own port. A public-looking name that points inwards is refused like the address.
 - **The top frame stays on the target.** A navigation or redirect to another site is blocked
   and listed, which is also how a script-driven open redirect shows.
 - **A session goes with the top frame's own requests to the target, and nothing else.** Not
@@ -658,29 +659,30 @@ built into the tool:
   An `alert` of the target's own page that says exactly a marker the executor put in a
   dialog call in the URL is proof that injected script ran; `curl` can only show that it
   was reflected.
-- **The browser cannot outlive the tool.** A page left running after the filter is gone could
-  send anything, so a small shell holds the browser and kills it, and removes its profile,
-  the moment the tool ends, however it ends (a crash, a timeout, `kill -9`).
+- **No service worker, shared worker, popup or download**, and the browser is killed and its
+  profile removed when the tool ends, however it ends.
 - **The page cannot write the report.** Everything is read from a world the page's scripts
-  cannot reach, every page-made value is printed on one line, and the report is printed even
+  cannot reach, every page-made value is printed on one line with control characters
+  removed, blocked writes are listed first and never dropped, and the report is printed even
   when the page hangs.
 
-An independent review of the first version found that a hostile page could crash the tool
-and leave the browser running with no filter, that a frame from another site, a service
-worker, a shared worker and a WebSocket were not filtered at all, that a page could write a
-file, and that `http://` targets with a host name could not be loaded. Each is fixed and was
-re-run in a container with no capabilities against pages built to do exactly those things:
-no write reached the test server and no browser was left running.
+Two independent reviews shaped this. The first found that a hostile page could crash the
+tool and leave the browser running unfiltered, and that frames from other sites, service
+workers, shared workers and WebSockets were not filtered. The second found that the fix,
+still a filter inside the browser, missed a frame that changes process, `WebSocketStream`
+in a worker, and prefetches. That is why the rule moved to the proxy. All of the reviewers'
+test pages were then re-run in a container with no capabilities and no network: no write,
+socket or internal request reached the test servers, including after `kill -9` of the tool
+while a page sent a `POST` every five milliseconds, and no browser or profile was left.
 
-Limits. Subresources (scripts, styles, images) are read from whatever public hosts the page
-names, as any visitor's browser would. The sockets are removed by a script that runs before
-the page's own, backed by a tripwire that ends the run if one opens anyway; it is not a
-network-level block. Chromium runs without its own sandbox, because the agent container has
-no capabilities to build one with: the container is the boundary, as for every tool the
-agent runs, so a browser exploit served by a hostile target would land in the agent
-container. Chromium's own background lookups (update hosts) are refused by name; that list
-was not checked against a network capture. It adds about 350 MB to the agent image; the lean
-image has no browser, and the tool says so. Set `RECON_BROWSER=off` to leave it out of a run.
+Limits. The proxy version has not itself been through an independent review. Subresources
+(scripts, styles, images) are read from whatever public hosts the page names, as any
+visitor's browser would. A page that needs a `POST` or a socket to draw itself (a GraphQL
+app, a live feed) will be incomplete. Chromium runs without its own sandbox, because the
+agent container has no capabilities to build one with: the container is the boundary, as
+for every tool the agent runs, so a browser exploit served by a hostile target would land in
+the agent container. It adds about 350 MB to the agent image; the lean image has no browser,
+and the tool says so. Set `RECON_BROWSER=off` to leave it out of a run.
 
 ### Known vulnerabilities
 
