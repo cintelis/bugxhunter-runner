@@ -67,6 +67,10 @@ services:
       RECON_CVE_LOOKUP: ${RECON_CVE_LOOKUP:-}
       RECON_SCAN: ${RECON_SCAN:-}
       RECON_BROWSER: ${RECON_BROWSER:-}
+      # Your own Metasploit's MCP server (msfmcpd --mcp-transport http) and its token. Unset: no Metasploit.
+      # The token stays in the runner: the agent asks the runner, never Metasploit.
+      MSF_MCP_URL: ${MSF_MCP_URL:-}
+      MSF_MCP_TOKEN: ${MSF_MCP_TOKEN:-}
       RECON_EXECUTOR_MODEL: ${RECON_EXECUTOR_MODEL:-}
       RECON_TRIAGE_MODEL: ${RECON_TRIAGE_MODEL:-}
       RECON_VERIFY_MODEL: ${RECON_VERIFY_MODEL:-}

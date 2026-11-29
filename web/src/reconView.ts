@@ -46,12 +46,13 @@ export function checkBadge(check: { kind: string; result: "confirmed" | "not-sho
 }
 
 /** The badges for what is known about a listed vulnerability being exploited. Empty when nothing is known. */
-export function exploitBadges(v: { exploit?: { kev?: { added: string; ransomware: boolean }; epss?: number; references?: string[] } }): { text: string; kind: "warn" | "none"; title: string }[] {
+export function exploitBadges(v: { exploit?: { kev?: { added: string; ransomware: boolean }; epss?: number; references?: string[]; metasploit?: { fullname: string; rank?: string }[] } }): { text: string; kind: "warn" | "none"; title: string }[] {
   const e = v.exploit;
   if (!e) return [];
   const out: { text: string; kind: "warn" | "none"; title: string }[] = [];
   if (e.kev) out.push({ text: e.kev.ransomware ? "exploited · ransomware" : "exploited in the wild", kind: "warn", title: `In CISA's Known Exploited Vulnerabilities catalogue since ${e.kev.added}: this weakness is used in real attacks${e.kev.ransomware ? ", including by ransomware" : ""}. Whether it applies to this target is still for the run to show.` });
   if (e.references?.length) out.push({ text: "public exploit", kind: "warn", title: "A vulnerability database references a public exploit or proof of concept for it. The run does not fetch or run it." });
+  if (e.metasploit?.length) out.push({ text: e.metasploit.length === 1 ? "Metasploit module" : `${e.metasploit.length} Metasploit modules`, kind: "warn", title: `Your Metasploit has ${e.metasploit.map((m) => `${m.fullname}${m.rank ? ` (${m.rank})` : ""}`).join(", ")} for this CVE: a maintained, ready-made way to test or exploit it. Nothing was run.` });
   if (e.epss !== undefined) out.push({ text: `EPSS ${(e.epss * 100).toFixed(e.epss < 0.1 ? 1 : 0)}%`, kind: e.epss >= 0.1 ? "warn" : "none", title: "FIRST's estimate of the chance this weakness is exploited somewhere in the next thirty days. A low figure does not make it safe." });
   return out;
 }

@@ -460,6 +460,7 @@ and what counts as a finding. The security model is in
 | Start from what scanners see before the model spends a token on guessing | [Scanner first pass](#scanner-first-pass) |
 | See what a browser does with a page, and whether injected script runs | [The browser](#the-browser) |
 | Check what the target runs against today's known vulnerabilities | [Known vulnerabilities](#known-vulnerabilities) |
+| Know whether Metasploit has a module for it, and run one against a target you own | [Metasploit](#metasploit) |
 | Not lose what was noticed along the way | [Leads](#leads) |
 | Build on earlier runs, and keep results across restarts | [Memory](#memory) |
 | Check what has been fixed | [Retest](#retest) |
@@ -741,6 +742,66 @@ No badge means none of these sources knows of exploitation. It does not mean the
 cannot be exploited: EPSS is a forecast, CISA lists what has been seen, and an exploit can
 exist without a database linking to it.
 
+### Metasploit
+
+BugXHunter does not ship Metasploit: it is a gigabyte, and it is yours to run and keep up to
+date. If you run it, with its MCP server, a run can use it in two ways.
+
+**Set-up.** Run Metasploit's MCP server in HTTP mode somewhere only this machine can reach,
+with a token. The official image has it:
+
+```yaml
+services:
+  metasploit:
+    image: metasploitframework/metasploit-framework:latest
+    command: ["./msfmcpd", "--mcp-transport", "http"]
+    environment:
+      MSF_MCP_AUTH_TOKEN: ${MSF_MCP_AUTH_TOKEN:?}
+      MSF_MCP_HOST: 0.0.0.0
+      MSF_MCP_PORT: "3000"
+      MSF_MCP_DANGEROUS_ACTIONS: ${MSF_MCP_DANGEROUS_ACTIONS:-false}
+    ports: ["127.0.0.1:39300:3000"]
+```
+
+Then give the runner `MSF_MCP_URL=http://host.docker.internal:39300/` and `MSF_MCP_TOKEN` (the
+same token) in its `.env`. The token stays in the runner. The agent never gets it and never
+talks to Metasploit: it asks the runner, with the proxy token it already has for model calls.
+
+**Every run: is there a module?** For each CVE the [lookup](#known-vulnerabilities) lists, the
+runner searches Metasploit's own catalogue and adds what it finds: a *Metasploit module*
+badge in the panel, and the module's name and Metasploit's reliability rank on the
+executor's line. That is a search of your Metasploit, nothing is sent to the target, and it
+works with Metasploit's dangerous actions off. A maintained module is the strongest sign a
+weakness is practical to exploit.
+
+**Owned-target mode: run a check.** The start dialog has *I own or run this target: offer
+Metasploit*. In such a run the executor is told about a command, `bxh-msf`:
+
+| Command | What it does | Who approves |
+|---|---|---|
+| `bxh-msf search "…"`, `bxh-msf info <type> <module>`, `bxh-msf result <uuid>` | reads Metasploit's catalogue, or the result of a run | runs by itself, in any run |
+| `bxh-msf check <type> <module> [NAME=value …]` | asks the module whether the target is vulnerable, without exploiting it | you, each time |
+| `bxh-msf run <type> <module> [NAME=value …]` | runs the module | you, each time |
+
+Three things hold whatever the agent writes:
+
+- **You approve each check and run.** The gate never answers for either.
+- **It can only be aimed at the run's own target.** The runner sets the host, port and SSL from
+  the run's scope and drops any the agent gave, with `VHOST` and `Proxies`. Outside an
+  owned-target run the runner refuses a check or a run outright; with two such runs going at
+  once it refuses too, because it could not tell which one asked.
+- **Sessions are not offered.** No session tool, no post-exploitation module, no payload
+  module: only exploit and auxiliary modules.
+
+Metasploit has its own switch on top: its server refuses checks and runs unless it was
+started with `MSF_MCP_DANGEROUS_ACTIONS=true`. Turn that on for a test of a target you own
+and off again afterwards. Every call the runner makes for the agent, and every refusal, is in
+the audit log (`msf.call`, `msf.result`, `msf.refused`).
+
+Not for a bug bounty target or anyone else's system: running exploit modules is outside what
+programmes allow. A check that says *Vulnerable* or *Appears* is evidence. *Safe* or
+*Unknown* is not proof of safety, and many modules have no check at all.
+
 ### Leads
 
 The executor keeps a list of what it noticed and did not get to: an identifier, a hidden
@@ -1017,6 +1078,7 @@ nobody is there to unlock.
 | `RECON_CVE_LOOKUP` | on | `off` stops a run from looking up [known vulnerabilities](#known-vulnerabilities) in OSV and NVD |
 | `RECON_SCAN` | on | `off` stops a run from starting with the [scanner first pass](#scanner-first-pass) |
 | `RECON_BROWSER` | on | `off` stops a run from being told about [the browser](#the-browser) |
+| `MSF_MCP_URL`, `MSF_MCP_TOKEN` | unset | Your own [Metasploit](#metasploit)'s MCP server and its token. Unset: no Metasploit |
 | `RECON_PROFILE` | `recon-balanced` (`recon-open` without an Anthropic key) | Model profile for [supervised recon](#supervised-recon); `RECON_PROFILES_FILE` adds your own (JSON) |
 | `RECON_EXECUTOR_MODEL`, `RECON_TRIAGE_MODEL`, `RECON_VERIFY_MODEL`, `RECON_ESCALATE_MODEL` | from the profile | One recon role's model, as `provider/model` |
 | `RECON_ESCALATE_AFTER` | `2` | Stuck rounds before the executor moves to the escalation model |

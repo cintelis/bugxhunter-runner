@@ -33,6 +33,8 @@ export interface ReconRequest {
   writes?: string;
   /** Test the one target with several workers at once, each on an area of its own. */
   split?: boolean;
+  /** The person owns or runs the target: offer Metasploit checks and runs, each one approved. */
+  owned?: boolean;
   /** Concurrency mode: when more than one target was given, all of them (`scope` is then the first). */
   targets?: string[];
   maxWorkers?: number;
@@ -69,6 +71,7 @@ export function ReconDialog({ onStart, onClose }: { onStart: (r: ReconRequest) =
   const [pairingFor, setPairingFor] = useState<"a" | "b">("a");
   const [writes, setWrites] = useState("");
   const [split, setSplit] = useState(false);
+  const [owned, setOwned] = useState(false);
   const [workers, setWorkers] = useState(3);
   const [totalBudget, setTotalBudget] = useState("");
   const [busy, setBusy] = useState(false);
@@ -158,6 +161,7 @@ export function ReconDialog({ onStart, onClose }: { onStart: (r: ReconRequest) =
         ...(!many && retest && memory?.findings ? { mode: "retest" as const } : {}),
         ...(!many && !retest && writes.trim() ? { writes: writes.trim() } : {}),
         ...(single && !retest && split ? { split: true } : {}),
+        ...(single && !retest && !split && owned ? { owned: true } : {}),
       });
       onClose();
     } catch (e) {
@@ -288,6 +292,16 @@ export function ReconDialog({ onStart, onClose }: { onStart: (r: ReconRequest) =
           </span>
         </label>
       )}
+      {single && !retest && !split && (
+        <label className="recon-consent recon-option">
+          <input type="checkbox" checked={owned} onChange={(e) => setOwned(e.target.checked)} />
+          <span>
+            I own or run this target: offer Metasploit. The agent may then ask to run a module's check, or a module, against
+            this target through your own Metasploit. Every one waits for your approval, and none can be aimed anywhere else.
+            Not for a bug bounty target or anyone else's system. Needs Metasploit's MCP server set up for this runner.
+          </span>
+        </label>
+      )}
       {memory && (
         <label className="recon-consent recon-option">
           <input type="checkbox" checked={useMemory} onChange={(e) => setUseMemory(e.target.checked)} />
@@ -369,6 +383,7 @@ export function ReconFindings({ recon }: { recon: ReconState }) {
     <div className="recon-findings">
       {loggedIn && <div className="hint recon-from">{loggedIn}</div>}
       {writesNote(recon) && <div className="hint recon-from">{writesNote(recon)}</div>}
+      {recon.owned && <div className="hint recon-from">Owned-target mode: Metasploit checks and runs were offered against this target, each one approved by you.</div>}
       {from && <div className="hint recon-from">{from}</div>}
       {(demonstrated.length > 0 || chaining) && (
         <div className="recon-section">
@@ -410,6 +425,7 @@ function RetestResults({ recon }: { recon: ReconState }) {
     <div className="recon-findings">
       {loggedIn && <div className="hint recon-from">{loggedIn}</div>}
       {writesNote(recon) && <div className="hint recon-from">{writesNote(recon)}</div>}
+      {recon.owned && <div className="hint recon-from">Owned-target mode: Metasploit checks and runs were offered against this target, each one approved by you.</div>}
       <div className="recon-section">
         <div className="perm-title recon-title">Retest · {retestSummary(retests)} · {recon.env.kind}</div>
         {recon.error && <div className="hint danger">{recon.error}</div>}

@@ -182,6 +182,8 @@ USER root
 # One page of the target in a headless browser, read-only (see the script). It needs the chromium
 # installed above; without SECTOOLS it says the image has no browser.
 COPY --chmod=755 docker/bxh-browser.mjs /usr/local/bin/bxh-browser
+# The agent's way to the person's own Metasploit, through the runner (see the script). It holds no token.
+COPY --chmod=755 docker/bxh-msf.mjs /usr/local/bin/bxh-msf
 COPY docker/nuclei-readonly.py /usr/local/lib/nuclei-readonly.py
 RUN if [ "$SECTOOLS" = "1" ] && [ -d /home/node/nuclei-templates/http ]; then \
       python3 /usr/local/lib/nuclei-readonly.py /home/node/nuclei-templates /opt/bugxhunter/nuclei-readonly; \

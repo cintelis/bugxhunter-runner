@@ -354,6 +354,8 @@ export interface ReconStart {
   browser?: boolean;
   /** The agent's shell is a POSIX one (see GateContext.posixShell). */
   posixShell?: boolean;
+  /** The person owns or runs the target: Metasploit checks and runs are offered, each approved by the person. */
+  owned?: boolean;
   /** Keeps the finished run for later ones, and says whether it could. */
   remember?: (state: ReconState) => ReconState["kept"];
 }
@@ -378,6 +380,21 @@ function snapshot(run: Run): ReconState {
 export function reconState(sessionID: string): ReconState | null {
   const run = runs.get(sessionID);
   return run ? snapshot(run) : null;
+}
+
+/**
+ * The target of the one running owned-target run, if there is exactly one: what a Metasploit
+ * check or run from the agent is aimed at. The agent does not say which target: with two such
+ * runs going, "which one asked" would be a guess, so then there is none.
+ */
+export function ownedRunTarget(): { host: string; port: string; ssl: boolean } | undefined {
+  const found: { host: string; port: string; ssl: boolean }[] = [];
+  for (const run of runs.values()) {
+    if (run.state.status !== "running" || !run.state.owned) continue;
+    const o = originOf(run.state.scope);
+    if (o.host) found.push({ host: o.host, port: o.port ?? "80", ssl: o.scheme === "https" || o.port === "443" });
+  }
+  return found.length === 1 ? found[0] : undefined;
 }
 
 /** Is `sessionID` (a root or subagent session) part of a recon run that is still going? */
@@ -426,6 +443,7 @@ export async function startRecon(o: ReconStart): Promise<ReconState> {
     ...(o.retest?.length ? { mode: "retest" as const, retests: [] } : {}),
     ...(o.session ? { session: { capturedAt: o.session.capturedAt, cookies: o.session.cookies, authorization: o.session.authorization, ...(o.session.headers?.length ? { headers: o.session.headers } : {}), ...(o.session.second ? { second: { capturedAt: o.session.second.capturedAt, cookies: o.session.second.cookies, authorization: o.session.second.authorization } } : {}) } } : {}),
     ...(o.writes?.length ? { writes: o.writes.map(writeRuleText) } : {}),
+    ...(o.owned ? { owned: true } : {}),
     ...(o.prior ? { memory: { runs: o.prior.runs, findings: o.prior.findings.length, paths: o.prior.paths.length, lastRun: o.prior.lastRun } } : {}),
   };
   const run: Run = { state, runner };
@@ -461,7 +479,7 @@ export async function startRecon(o: ReconStart): Promise<ReconState> {
   };
   // A path recorded during the main loop: shown at once, and the run stays in its main phase.
   const onChains = (chains: readonly ReconChain[]) => { state.chains = [...chains]; };
-  void driveRecon({ objective, scope, env: o.env, runner: seam, harness, rateLimited: () => runner.rateLimited(), onChainPass, onChains, prior: o.prior, session: o.session, retest: o.retest, onRetest, onLeads, onKnown, lookupVulns: o.retest?.length ? undefined : o.lookupVulns, scan: o.retest?.length ? false : o.scan, writes: o.writes, browser: o.browser, posixShell: o.posixShell })
+  void driveRecon({ objective, scope, env: o.env, runner: seam, harness, rateLimited: () => runner.rateLimited(), onChainPass, onChains, prior: o.prior, session: o.session, retest: o.retest, onRetest, onLeads, onKnown, lookupVulns: o.retest?.length ? undefined : o.lookupVulns, scan: o.retest?.length ? false : o.scan, writes: o.writes, browser: o.browser, posixShell: o.posixShell, owned: o.owned })
     .then((result) => {
       snapshot(run); // last live numbers before the status flips
       state.status = "finished";
