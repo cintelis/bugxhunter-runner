@@ -554,28 +554,36 @@ what the target runs, `katana` for what it links to (two levels deep, two minute
 and `nuclei` for what it exposes. The kickoff gives the executor each command written out,
 and the gate answers for exactly that shape, so they run without an approval:
 
-- one target, the in-scope origin;
+- one target, the in-scope origin, written as a plain URL;
 - a request rate of at most 20 a second (the kickoff asks for 10, and 15 for `nuclei`);
-- `nuclei` only with tags that look and do not touch (`tech`, `exposure`, `misconfig`,
-  `panel`, `config` and a few like them), only templates that declare `GET` and no method
-  that writes, no callback server, no redirects followed;
-- `katana` held to the target's own host name;
+- `nuclei` only with the vetted template folder built into the agent image
+  (`/opt/bugxhunter/nuclei-readonly`), no callback server, no redirects followed;
+- `katana` held to the target's own host name, with redirects off;
+- no update check, so nothing is sent to the tools' makers;
 - no session: a scan is always logged out.
 
-Anything else waits for you as an approval card: the `cve` and `default-login` tags (many
-of those templates exploit or log in), a template of the agent's own, a list of targets, an
-output file, a header. What the scans report is where to look, not a finding: products and
-versions go to the [known vulnerabilities](#known-vulnerabilities) lookup, endpoints and
-exposures become [leads](#leads), and only what the executor then confirms with a request
-of its own goes to the verifier.
+Anything else waits for you as an approval card: the stock template folders, a tag, a
+template of the agent's own, a list of targets, an output file, a header. What the scans
+report is where to look, not a finding: products and versions go to the
+[known vulnerabilities](#known-vulnerabilities) lookup, endpoints and exposures become
+[leads](#leads), and only what the executor then confirms with a request of its own goes to
+the verifier.
 
-The `nuclei` pass in the kickoff is the `exposure`, `misconfig` and `config` tags at medium
-severity and above: on templates v10.5.3 that is 945 templates and about 2,900 requests, a
-little over three minutes, and every request in a measured run was a GET. The read-only
-filter is nuclei's own, on what a template declares: across all the allowed tags it left 2
-templates out of 4,473 that also carry a raw request with another method.
-A retest does not scan. Set `RECON_SCAN=off` to start runs without the first pass, and use
-it on the lean agent image, which does not carry the scanners.
+**Why a folder and not tags.** A tag is not a promise. Among the templates tagged `exposure`
+are fourteen that take a token found on the target and try it against its vendor's API
+(GitHub, Slack, Stripe and others), and tags are ORed, so `-tags exposure` also runs
+templates that are tagged `cve` or `default-login` as well. An independent review found
+both. So `docker/nuclei-readonly.py` builds the folder at image build, as root, from the
+`exposures`, `misconfiguration`, `technologies` and `exposed-panels` templates, and keeps one
+only when its text shows that every request is a plain `GET` to a path on the target: no raw
+request, body or payload, no other host, no login or host header, no attack tag. It refuses
+what it does not recognise. On templates v10.5.3 it keeps 3,863 and leaves out 615. The
+kickoff runs those of low severity and above: 662 at medium and above sent 782 requests,
+every one a `GET`, in 50 seconds in a measured run.
+
+A retest does not scan. Set `RECON_SCAN=off` to start runs without the first pass. An agent
+image from before this version has no vetted folder: `nuclei` then finds no templates and
+the executor moves on. The lean image has no scanners at all.
 
 ### Known vulnerabilities
 
@@ -717,14 +725,19 @@ POST /cart/check
 PUT /api/profile/*
 ```
 
-A line is a method (`POST`, `PUT`, `PATCH`, `DELETE`) and a path. A `*` at the end covers
-every path under it. Up to 20 lines; a line that is not a rule stops the run from starting
+A line is a method (`POST`, `PUT`, `PATCH`, `DELETE`) and a path. A `*` after a slash at the
+end covers every path under it (`/api/profile/*`; `/api/pro*` is refused, because it would
+also cover `/api/protected`). Up to 20 lines; a line that is not a rule stops the run from starting
 and is named. The gate then answers for a `curl` with that method to that path on the
 in-scope origin, with at most one body (`-d` or `--data-raw`, 4,096 characters, never read
 from a file). Everything else that changes state still asks, and so does:
 
-- a path with an encoded character, a `;` or a doubled slash, which a server may read as a
-  different path from the one the rule names;
+- a path with an encoded character, a `;`, a doubled slash or a dot segment, which a server
+  may read as a different path from the one the rule names;
+- a request that asks the server to treat it as another method: a `_method` parameter in the
+  URL or the body, or an `X-HTTP-Method-Override` header. Without this a `POST /cart` rule
+  would also have been a `DELETE /cart` on Rails, Laravel and others;
+- a write with `--retry`: a write is sent once;
 - a JSON body. Its inner quotes cannot be written in the one plain form the gate reads, so
   the request goes to an approval card. Form bodies (`name=value&name=value`) run at once.
 

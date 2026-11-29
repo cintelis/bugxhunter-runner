@@ -173,6 +173,14 @@ RUN SCX_PROXY_TOKEN=build timeout 25 opencode serve --hostname 127.0.0.1 --port 
 RUN if [ "$SECTOOLS" = "1" ] && command -v nuclei >/dev/null; then \
       nuclei -update-templates 2>/dev/null || true; \
     fi
+# The templates a recon run may use without a person: the ones whose every request is a plain
+# GET to the target (see the script). Written as root so the folder is not the agent's to change.
+USER root
+COPY docker/nuclei-readonly.py /usr/local/lib/nuclei-readonly.py
+RUN if [ "$SECTOOLS" = "1" ] && [ -d /home/node/nuclei-templates/http ]; then \
+      python3 /usr/local/lib/nuclei-readonly.py /home/node/nuclei-templates /opt/bugxhunter/nuclei-readonly; \
+    fi
+USER node
 ENV SECLISTS_DIR=/opt/wordlists
 
 WORKDIR /workspace

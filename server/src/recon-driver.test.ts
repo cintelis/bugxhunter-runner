@@ -79,6 +79,7 @@ describe("the scanner first pass", () => {
     expect(scanTarget("http://quantum-local:8765/app")).toBe("http://quantum-local:8765/");
     expect(buildReconKickoff({ objective: "o", scope: "http://t", env: ENV })).not.toContain("FIRST PASS");
     expect(buildReconKickoff({ objective: "o", scope: "http://t", env: ENV, scan: false })).not.toContain("nuclei");
+    expect(buildReconKickoff({ objective: "o", scope: "http://t", env: ENV, scan: true })).toContain("-t /opt/bugxhunter/nuclei-readonly -s low,medium,high,critical");
   });
 });
 

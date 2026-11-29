@@ -24,7 +24,7 @@ import {
   type EnvFidelity, type ReconHarness, type RouteSignals, type GateContext,
   type ReconRecall, type ReconSessionUse, type PriorFinding, type ReconRetest, type ReconLead,
 } from "./recon.js";
-import { NUCLEI_READ_ONLY, writeRuleText, type WriteRule } from "./recon.js";
+import { NUCLEI_TEMPLATES, writeRuleText, type WriteRule } from "./recon.js";
 import { readQuotes, type Proof } from "./recon-evidence.js";
 import { MAX_COMPONENTS, componentKey, parseComponents, type LookupResult, type ReconComponent, type ReconKnownVuln } from "./recon-cve.js";
 
@@ -426,11 +426,10 @@ export function buildScanRule(scope: string): string {
   const rate = 10;
   return [
     "FIRST PASS (scanners): before your own probes, run these three commands, each exactly as written, one at a time. In this form they run at once; with any other flag, tag or target they wait for a person. They are logged out, send read-only requests and are held to a fixed rate. If a tool is not installed, skip it and say so.",
-    `1. What it runs: httpx -u "${url}" -td -title -sc -server -silent -nc`,
-    `2. What it links to: katana -u "${url}" -fs fqdn -d 2 -rl ${rate} -ct 2m -jc -kf all -silent -nc`,
-    // Measured on templates v10.5.3: 945 templates, about 2,900 requests, a little over three minutes at this rate.
-    `3. What it exposes: nuclei -u "${url}" -tags exposure,misconfig,config -s medium,high,critical -tc "${NUCLEI_READ_ONLY}" -rl 15 -ni -dr -duc -silent -nc`,
-    "The third takes three to four minutes: give that command a timeout of 600000 milliseconds, and do not treat its silence as a failure.",
+    `1. What it runs: httpx -u "${url}" -td -title -sc -server -duc -no-stdin -silent -nc`,
+    `2. What it links to: katana -u "${url}" -fs fqdn -d 2 -rl ${rate} -ct 2m -jc -kf all -dr -duc -silent -nc`,
+    `3. What it exposes: nuclei -u "${url}" -t ${NUCLEI_TEMPLATES} -s low,medium,high,critical -rl 15 -ni -dr -duc -no-stdin -silent -nc`,
+    "The third takes a minute or two: give that command a timeout of 600000 milliseconds, and do not treat its silence as a failure. If it says it found no templates, this agent image is older than the run expects: skip it and say so.",
     "A long output is saved to a file: search it there. What these report is where to look, not a finding: write a RECON-COMPONENT line for each product and version they name, a RECON-LEAD line for each endpoint or exposure worth following, and hand to recon-verify only what you then confirmed with a request of your own. Do not run a scanner again with other tags to dig deeper; follow the lead with curl.",
   ].join("\n");
 }

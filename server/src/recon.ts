@@ -281,6 +281,11 @@ const WRITE_METHODS = ["POST", "PUT", "PATCH", "DELETE"];
 export const MAX_WRITE_RULES = 20;
 /** The longest request body a gate-approved write may carry. */
 const MAX_WRITE_BODY = 4096;
+/** A parameter many frameworks read as the real method. */
+const METHOD_OVERRIDE = /(?:^|[?&])_method=/i;
+/** Request headers that pick another site, reframe the request, or override its method. */
+const STEERING_HEADERS = new Set(["host", "transfer-encoding", "content-length", "te", "connection", "upgrade", "x-forwarded-host",
+  "x-http-method-override", "x-http-method", "x-method-override"]);
 
 /**
  * Read a write allowlist as a person types it: one rule a line, `POST /cart/check`, or
@@ -292,7 +297,8 @@ export function parseWriteRules(raw: unknown): { rules: WriteRule[]; bad: string
   const rules: WriteRule[] = [], bad: string[] = [];
   for (const line of lines.slice(0, 200)) {
     const m = /^(POST|PUT|PATCH|DELETE)\s+(\/[A-Za-z0-9\/_.~-]{0,200}?)(\*)?$/i.exec(line);
-    if (!m || m[2].includes("//") || /(^|\/)\.\.?(\/|$)/.test(m[2]) || rules.length >= MAX_WRITE_RULES) { bad.push(line.slice(0, 80)); continue; }
+    // A prefix ends on a slash: `/a*` would also cover `/admin`.
+    if (!m || m[2].includes("//") || /(^|\/)\.\.?(\/|$)/.test(m[2]) || (m[3] && !m[2].endsWith("/")) || rules.length >= MAX_WRITE_RULES) { bad.push(line.slice(0, 80)); continue; }
     const rule = { method: m[1].toUpperCase(), path: m[2], prefix: Boolean(m[3]) };
     if (!rules.some((r) => r.method === rule.method && r.path === rule.path && r.prefix === rule.prefix)) rules.push(rule);
   }
@@ -308,7 +314,11 @@ export const writeRuleText = (r: WriteRule) => `${r.method} ${r.path}${r.prefix 
 function writeAllowed(method: string, url: string, ctx: GateContext): boolean {
   let pathname: string;
   try { pathname = new URL(url).pathname; } catch { return false; }
-  if (/[%;]|\/\//.test(pathname) || /(^|\/)\.\.?(\/|$)/.test(pathname)) return false;
+  // The path as it was typed, which is what curl sends: the parser resolves `/x/%2e%2e/a` to `/a`, an older curl
+  // sends it as written. Anything the parser changed, or that a server could read two ways, asks.
+  const typed = /^https?:\/\/[^/?#]*([^?#]*)/i.exec(url)?.[1] ?? "";
+  if (typed !== pathname) return false;
+  if (/[%;\\]|\/\//.test(typed) || /(^|\/)\.\.?(\/|$)/.test(typed)) return false;
   return (ctx.writes ?? []).some((r) => r.method === method && (r.prefix ? pathname.startsWith(r.path) : pathname === r.path));
 }
 
@@ -426,6 +436,9 @@ export function classifyCommand(command: string, ctx: GateContext = {}): "allow"
   if (/[^\x20-\x7e\t]/.test(command)) return "ask";
   // cmd.exe expands %NAME% even inside double quotes. A % is allowed only as URL encoding.
   if (/%(?![0-9A-Fa-f]{2})/.test(command)) return "ask";
+  // ...and a name between two % that starts with a letter is a variable to cmd.exe even when its first two
+  // characters are hex digits: %CD% (the folder), %DATE%. Two characters is URL encoding (%AB%), except CD.
+  for (const m of command.matchAll(/%(?=([A-Za-z_][A-Za-z0-9_]*)%)/g)) if (m[1].length !== 2 || /^cd$/i.test(m[1])) return "ask";
 
   const split = splitStages(command);
   if (!split) return "ask";
@@ -504,6 +517,15 @@ function splitStages(command: string): string[] | null {
 }
 
 /** Split a stage into argv, honouring single/double quotes. null = unbalanced (ask). */
+/** A command as the gate reads it: each pipeline stage as its words. Null when it cannot be read (unbalanced quotes). */
+export function commandStages(command: string): string[][] | null {
+  const split = splitStages(command);
+  if (!split) return null;
+  const out: string[][] = [];
+  for (const stage of split) { const argv = tokenize(stage.trim()); if (!argv) return null; out.push(argv); }
+  return out;
+}
+
 function tokenize(s: string): string[] | null {
   const out: string[] = [];
   let cur = "", q: '"' | "'" | null = null, has = false;
@@ -576,14 +598,16 @@ function curlAllow(args: string[], ctx: GateContext): "allow" | "ask" {
   const isHeads = (v: string) => heads.includes(v);
   let url = false;
   let target = "", method: string | undefined, body = false;
-  // A header that renames the host would reach another site behind the same address.
-  const hostHeader = (v: string) => /^\s*host\s*:/i.test(v);
+  // A header that renames the host would reach another site behind the same address; one that reframes the
+  // request or overrides its method turns a read into something else. `Name;` is curl's way to send a header
+  // with no value, so the name ends at a colon or a semicolon.
+  const hostHeader = (v: string) => { const name = v.split(/[:;]/)[0].trim().toLowerCase(); return !name || STEERING_HEADERS.has(name); };
   const tooManyRetries = (v: string) => !/^[0-3]$/.test(v);
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "-X" || a === "--request") {
-      const v = (args[++i] ?? "").toUpperCase();
-      if (method !== undefined) return "ask";
+      const v = args[++i] ?? "";
+      if (method !== undefined || v !== v.toUpperCase()) return "ask"; // curl sends the method as typed
       if (v !== "GET" && v !== "HEAD" && !(ctx.writes?.length && WRITE_METHODS.includes(v))) return "ask";
       method = v;
       continue;
@@ -592,6 +616,7 @@ function curlAllow(args: string[], ctx: GateContext): "allow" | "ask" {
     if (a === "-d" || a === "--data" || a === "--data-raw") {
       const v = args[++i];
       if (!ctx.writes?.length || v === undefined || body || v.length > MAX_WRITE_BODY || (a !== "--data-raw" && v.startsWith("@"))) return "ask";
+      if (METHOD_OVERRIDE.test(v)) return "ask";
       body = true;
       continue;
     }
@@ -631,6 +656,8 @@ function curlAllow(args: string[], ctx: GateContext): "allow" | "ask" {
     // A backslash or an @ is where URL parsers have disagreed about which host is meant.
     if (/[\\@]/.test(a)) return "ask";
     if (url) return "ask"; // one request per command
+    // Frameworks that read _method turn a GET or a listed POST into a DELETE.
+    if (METHOD_OVERRIDE.test(a)) return "ask";
     url = true;
     target = a;
   }
@@ -639,6 +666,7 @@ function curlAllow(args: string[], ctx: GateContext): "allow" | "ask" {
   if (sent === "GET" || sent === "HEAD") return body ? "ask" : "allow";
   // A write: only what the person put on this run's allowlist, and never with -I, which would make it a HEAD in name only.
   if (args.some((x) => x === "--head" || (/^-[A-Za-z0-9#]+$/.test(x) && x.includes("I")))) return "ask";
+  if (args.some((x) => x === "--retry" || x.startsWith("--retry="))) return "ask"; // a write is sent once
   return writeAllowed(sent, target, ctx) ? "allow" : "ask";
 }
 
@@ -651,6 +679,9 @@ function okUrl(arg: string, ctx: GateContext): boolean {
   if (u.hostname.toLowerCase() !== ctx.scopeHost) return false;
   const port = u.port || (u.protocol === "https:" ? "443" : "80");
   if (ctx.scopePort && port !== ctx.scopePort) return false;
+  // The scheme goes with the port: http to port 443 would send a session in the clear to a TLS port.
+  if (ctx.scopePort === "443" && u.protocol !== "https:") return false;
+  if (ctx.scopePort === "80" && u.protocol !== "http:") return false;
   return true;
 }
 
@@ -710,21 +741,16 @@ function nmapAllow(args: string[], ctx: GateContext): "allow" | "ask" {
 /* ─────────────── scanners: nuclei, httpx, katana ─────────────── */
 
 /**
- * The one template condition a nuclei run may carry: templates that declare GET and no
- * method that changes anything. Written with single quotes inside, so the whole of it goes
- * in double quotes. The gate accepts this string and no other, so an agent cannot write its
- * own condition.
+ * The one folder of templates a nuclei run may use without a person. It is built into the
+ * agent image by docker/nuclei-readonly.py, as root, from templates whose text shows that
+ * every request is a plain GET to the target itself: no raw request, no body, no payload,
+ * no other host, no login header, no attack tag. A tag is not a promise (templates tagged
+ * `exposure` include ones that try a token they found against its vendor's API), so the
+ * gate selects by this folder and never by tag. An image without the folder has nothing to
+ * run, and nuclei says so.
  */
-export const NUCLEI_READ_ONLY =
-  "contains(http_method,'GET') && contains(http_method,'POST')==false && contains(http_method,'PUT')==false && contains(http_method,'DELETE')==false && contains(http_method,'PATCH')==false";
-
-/**
- * Template tags that look and do not touch: what is running, what is exposed, what is
- * misconfigured. `cve`, `default-login`, `fuzz` and the like are absent on purpose: many of
- * those templates exploit, log in or write, some of them with a GET, so they wait for a person.
- */
-export const NUCLEI_TAGS = ["tech", "exposure", "misconfig", "panel", "config", "detect", "files", "backup", "logs", "listing", "debug", "disclosure", "headers"] as const;
-const NUCLEI_EXCLUDE_TAGS = ["intrusive", "dos", "fuzz", "bruteforce", "default-login", "sqli", "rce", "xss", "ssrf", "lfi", "oast"];
+export const NUCLEI_TEMPLATES = "/opt/bugxhunter/nuclei-readonly";
+const NUCLEI_FOLDERS = [NUCLEI_TEMPLATES, ...["exposures", "misconfiguration", "technologies", "exposed-panels"].map((d) => `${NUCLEI_TEMPLATES}/${d}`)];
 const SEVERITIES = ["info", "low", "medium", "high", "critical", "unknown"];
 /** The scanner first pass is on unless RECON_SCAN turns it off. */
 export function scanEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -756,31 +782,31 @@ interface ScannerSpec {
 const SCANNERS: Record<string, ScannerSpec> = {
   nuclei: {
     target: ["-u", "-target"],
-    noval: ["-ni", "-no-interactsh", "-dr", "-disable-redirects", "-duc", "-disable-update-check", "-silent", "-nc", "-no-color",
+    noval: ["-ni", "-no-interactsh", "-dr", "-disable-redirects", "-duc", "-disable-update-check", "-no-stdin", "-silent", "-nc", "-no-color",
       "-j", "-jsonl", "-or", "-omit-raw", "-ot", "-omit-template"],
     val: {
-      "-tags": listOf(NUCLEI_TAGS),
-      "-etags": listOf(NUCLEI_EXCLUDE_TAGS), "-exclude-tags": listOf(NUCLEI_EXCLUDE_TAGS),
+      "-t": (v) => NUCLEI_FOLDERS.includes(v), "-templates": (v) => NUCLEI_FOLDERS.includes(v),
       "-s": listOf(SEVERITIES), "-severity": listOf(SEVERITIES), "-es": listOf(SEVERITIES), "-exclude-severity": listOf(SEVERITIES),
-      "-pt": (v) => v === "http", "-type": (v) => v === "http",
-      "-tc": (v) => v === NUCLEI_READ_ONLY, "-template-condition": (v) => v === NUCLEI_READ_ONLY,
       "-rl": intUpTo(SCAN_MAX_RATE), "-rate-limit": intUpTo(SCAN_MAX_RATE),
       "-c": intUpTo(25), "-concurrency": intUpTo(25),
       "-timeout": intUpTo(30), "-retries": intUpTo(1, 0), "-mhe": intUpTo(100), "-max-host-error": intUpTo(100),
     },
-    // What to run, read-only, how fast, nothing sent to an outside callback server, no redirect followed off the target.
-    required: [["-tags"], ["-tc", "-template-condition"], ["-rl", "-rate-limit"], ["-ni", "-no-interactsh"], ["-dr", "-disable-redirects"]],
+    // The vetted templates only, how fast, nothing sent to an outside callback server, no redirect followed off
+    // the target, no call home for updates, no targets read from stdin.
+    required: [["-t", "-templates"], ["-rl", "-rate-limit"], ["-ni", "-no-interactsh"], ["-dr", "-disable-redirects"], ["-duc", "-disable-update-check"], ["-no-stdin"]],
   },
   httpx: {
     target: ["-u", "-target"],
     noval: ["-td", "-tech-detect", "-title", "-sc", "-status-code", "-server", "-web-server", "-cl", "-content-length",
-      "-ct", "-content-type", "-ip", "-cdn", "-method", "-silent", "-nc", "-no-color", "-j", "-json", "-irh", "-include-response-header"],
+      "-ct", "-content-type", "-ip", "-cdn", "-method", "-silent", "-nc", "-no-color", "-j", "-json", "-irh", "-include-response-header",
+      "-duc", "-disable-update-check", "-no-stdin"],
     val: { "-rl": intUpTo(SCAN_MAX_RATE), "-rate-limit": intUpTo(SCAN_MAX_RATE), "-timeout": intUpTo(30) },
-    required: [],
+    required: [["-duc", "-disable-update-check"], ["-no-stdin"]],
   },
   katana: {
     target: ["-u"],
-    noval: ["-jc", "-js-crawl", "-silent", "-nc", "-no-color", "-j", "-jsonl", "-or", "-omit-raw", "-ob", "-omit-body"],
+    noval: ["-jc", "-js-crawl", "-silent", "-nc", "-no-color", "-j", "-jsonl", "-or", "-omit-raw", "-ob", "-omit-body",
+      "-dr", "-disable-redirects", "-duc", "-disable-update-check"],
     val: {
       "-fs": (v) => v === "fqdn", "-field-scope": (v) => v === "fqdn", // the default follows links to every sibling subdomain
       "-d": intUpTo(3), "-depth": intUpTo(3),
@@ -791,7 +817,8 @@ const SCANNERS: Record<string, ScannerSpec> = {
       "-s": listOf(["depth-first", "breadth-first"]), "-strategy": listOf(["depth-first", "breadth-first"]),
       "-timeout": intUpTo(30),
     },
-    required: [["-fs", "-field-scope"], ["-d", "-depth"], ["-rl", "-rate-limit"]],
+    // -fs holds the links katana follows, not the redirects: a 302 on the target to another host was fetched until -dr was required.
+    required: [["-fs", "-field-scope"], ["-d", "-depth"], ["-rl", "-rate-limit"], ["-dr", "-disable-redirects"], ["-duc", "-disable-update-check"]],
   },
 };
 
@@ -813,7 +840,9 @@ function scannerAllow(spec: ScannerSpec, args: string[], ctx: GateContext): "all
     const v = args[++i];
     if (v === undefined) return "ask";
     if (spec.target.includes(a)) {
-      if (target || /[,\@{}[\]]/.test(v) || !okUrl(v, ctx)) return "ask";
+      // A plain URL, spelled out: these tools split a target on commas, read a bare name as a list file,
+      // and read a URL without its two slashes as a host to probe on both schemes.
+      if (target || !/^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?(?:\/[A-Za-z0-9._~\/-]*)?$/.test(v) || !okUrl(v, ctx)) return "ask";
       target = true;
       continue;
     }
