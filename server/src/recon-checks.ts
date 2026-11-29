@@ -39,6 +39,8 @@ export interface CheckResult {
 /** The session files of the run, so a request can be told apart by the account it was sent as. */
 export interface CheckContext {
   scopeHost?: string;
+  /** The in-scope port: with it a request to another port of the same host is not the target's. */
+  scopePort?: string;
   cookieFile?: string;
   headerFile?: string;
   cookieFileB?: string;
@@ -197,7 +199,8 @@ function pageLoads(log: readonly Exchange[], ctx: CheckContext): PageLoad[] {
     const lines = log[i].output.replace(/\r\n/g, "\n").split("\n");
     const at = lines.findIndex((l) => /^DIALOGS \(\d+\)/.test(l));
     const dialogs: string[] = [];
-    for (let k = at + 1; at >= 0 && k < lines.length && lines[k].startsWith("  "); k++) dialogs.push(lines[k].trim());
+    // A dialog from another site's frame is printed as "other-site alert: …" and says nothing about the target.
+    for (let k = at + 1; at >= 0 && k < lines.length && lines[k].startsWith("  "); k++) dialogs.push(lines[k].slice(2));
     let decoded = url.href;
     try { decoded = decodeURIComponent(url.href); } catch { /* a stray %: the written form is all there is */ }
     out.push({ url, carried: `${url.href}\n${decoded}`, dialogs });
@@ -212,11 +215,15 @@ export function runCheck(claim: CheckClaim, log: readonly Exchange[], ctx: Check
   if (kind === "script-execution") {
     // A marker of the tester's own, plain enough to be found exactly and long enough not to be there by chance.
     if (!/^[A-Za-z0-9_-]{6,64}$/.test(value)) return notShown(kind, "the check needs the marker that was put in the dialog: 6 to 64 letters, digits, - or _");
-    const loads = pageLoads(log, ctx).filter((p) => p.carried.includes(value));
-    if (!loads.length) return notShown(kind, `no page was loaded in the browser (one bxh-browser command, no pipe) with "${value}" in its URL`);
-    const hit = loads.find((p) => p.dialogs.some((d) => d.includes(value)));
-    if (hit) return confirmed(kind, `a browser that loaded ${short(`${hit.url.origin}${hit.url.pathname}`, 100)} opened a dialog carrying the marker, so the injected script ran in that page`);
-    return notShown(kind, "the browser loaded a page with that marker in its URL and no dialog carried it: the input was not run in that page");
+    // The URL must carry the marker as the argument of a dialog call it supplies, and the dialog must say the
+    // marker and nothing else. A page that shows its own alert around a search term ("No results for X") then
+    // does not count, nor does a page that merely echoes the parameter into an alert of its own.
+    const call = new RegExp(`(?:alert|confirm|prompt)\\s*(?:\\(|\`)\\s*["'\`]?${value}["'\`]?\\s*(?:\\)|\`)`);
+    const loads = pageLoads(log, ctx).filter((p) => call.test(p.carried));
+    if (!loads.length) return notShown(kind, `no page was loaded in the browser (one bxh-browser command, no pipe) with a dialog call carrying "${value}" in its URL, such as alert('${value}')`);
+    const hit = loads.find((p) => p.dialogs.some((d) => /^(?:alert|confirm|prompt): /.test(d) && d.slice(d.indexOf(": ") + 2) === value));
+    if (hit) return confirmed(kind, `a browser that loaded ${short(`${hit.url.origin}${hit.url.pathname}`, 100)} opened a dialog of the target's own page saying exactly the marker, from a dialog call that was in the URL: the injected script ran`);
+    return notShown(kind, "the browser loaded a page with that dialog call in its URL and no dialog of the target's own page said exactly the marker: the input was not run");
   }
   const all = exchanges(log, ctx);
   if (kind === "cross-account" && !ctx.cookieFileB && !ctx.headerFileB) return notShown(kind, "this run was given one account: a second is needed to show one user reaching another's data");

@@ -418,7 +418,7 @@ export async function startRecon(o: ReconStart): Promise<ReconState> {
   }
   const runner = new OpencodeReconRunner(o.backend, o.sessionID, o.env.kind,
     (r) => o.log?.("recon.gate", { ...r, root: o.sessionID }),
-    { scopeHost: originOf(scope).host, cookieFile: o.session?.cookieFile, headerFile: o.session?.headerFile, cookieFileB: o.session?.second?.cookieFile, headerFileB: o.session?.second?.headerFile });
+    { scopeHost: originOf(scope).host, scopePort: originOf(scope).port, cookieFile: o.session?.cookieFile, headerFile: o.session?.headerFile, cookieFileB: o.session?.second?.cookieFile, headerFileB: o.session?.second?.headerFile });
   const state: ReconState = {
     sessionID: o.sessionID, scope, objective, env: o.env, profile: activeProfileName(),
     status: "running", rounds: 0, maxRounds: harness.maxRounds!, tokens: 0, budgetTokens: harness.budgetTokens!,

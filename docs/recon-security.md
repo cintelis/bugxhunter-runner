@@ -88,13 +88,34 @@ them under bash or sh; the cmd.exe cases above are what it found. The allowlist:
   in-scope origin with its port and scheme, no userinfo, nothing a parser could read two
   ways), `--cookies` and `--headers` only on the run's session files and one account at a
   time, `--wait` up to 15 seconds, `--show` from a fixed list, any other flag asks. The rest
-  of the promise is the tool's (docker/bxh-browser.mjs, root-owned in the image): it
-  intercepts every request the page makes and lets through only `GET` and `HEAD`, refuses a
-  top-frame navigation off the given URL's origin, adds the session's headers only to
-  requests to that origin, and types and clicks nothing. Limits: subresource reads go to
-  whatever hosts the page names; WebSockets are not intercepted; Chromium runs with
+  of the promise is the tool's (docker/bxh-browser.mjs, root-owned in the image), and the
+  page it loads is treated as hostile:
+  - every target the browser starts is attached before it runs a line (`Target.setAutoAttach`
+    with `waitForDebuggerOnStart`, on the browser and on every frame): a frame, in whatever
+    process, gets the same request filter and guard; a dedicated worker gets the guard; a
+    service worker, a shared worker or a second page is never resumed, and is closed;
+  - the filter lets through `GET` and `HEAD` only, refuses a top-frame navigation off the
+    given URL's origin, and refuses a request to an internal address that is not the target;
+  - WebSocket, WebTransport, WebRTC, SharedWorker and service-worker registration are removed
+    by a script that runs before any of the page's, and a socket that opens anyway ends the run;
+  - downloads are denied, and the browser's home, config, cache and temp folders are its
+    throwaway profile;
+  - the session's headers are added only to the top frame's own requests to the target;
+  - the browser is started under a shell that kills it and removes its profile when the
+    tool's end of a pipe closes, so no way of ending the tool leaves a browser running;
+  - the page is read from an isolated world, each page-made value is printed on one line,
+    and the report is printed on every exit path, with blocked writes first.
+  An independent review of the first version confirmed, with a logging server: a page that
+  broke `JSON.stringify` or `document.title` crashed the tool and its later `POST` was sent by
+  the orphaned browser; SIGTERM did the same; a cross-site frame, a service worker, a shared
+  worker and a WebSocket were not filtered; a page wrote `~/Downloads/pwn.txt`. All were
+  re-run against this version in a container with no capabilities and no network: no write
+  arrived and no process was left. Limits: subresource reads go to whatever public hosts the
+  page names; the socket guard is a script, not a network block; Chromium runs with
   `--no-sandbox` inside the agent container, so the container is the only boundary between
-  a hostile page and the agent's files, the session files of the run included;
+  a hostile page and the agent's files, the session files of the run included; the debugging
+  port is on loopback, where another process in the container could reach it while a page
+  is loading;
 - **`nmap`** to the in-scope host without NSE/file-output/aggressive flags;
 - **`nuclei`, `httpx`, `katana`** as a first stage, each in one shape: exactly one target, a plain
   URL of the in-scope origin (scheme, host, optional port, a path of ordinary characters;
