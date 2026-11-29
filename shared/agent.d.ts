@@ -361,6 +361,18 @@ export interface ReconKnownVuln {
   summary: string;
   /** The day it was published (YYYY-MM-DD). */
   published?: string;
+  /**
+   * What public sources say today about this one being exploited (server/src/recon-exploits.ts).
+   * Absent when nothing is known, which is not the same as "not exploitable".
+   */
+  exploit?: {
+    /** In CISA's Known Exploited Vulnerabilities catalogue: used in real attacks. */
+    kev?: { added: string; ransomware: boolean };
+    /** FIRST's EPSS: the estimated chance of exploitation in the next thirty days, 0 to 1. */
+    epss?: number;
+    /** References the databases tag as an exploit or a proof of concept. Shown, never fetched. */
+    references?: string[];
+  };
 }
 
 /** Something the executor noticed and did not get to at once (server/src/recon.ts). */

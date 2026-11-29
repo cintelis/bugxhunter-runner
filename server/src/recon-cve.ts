@@ -18,6 +18,7 @@
  */
 import type { ReconComponent, ReconKnownVuln } from "../../shared/agent.js";
 
+import { addExploitInfo, nvdExploitRefs, osvExploitRefs } from "./recon-exploits.js";
 export type { ReconComponent, ReconKnownVuln };
 
 /** OSV ecosystems a component line may name, by the lower-case word the executor writes. */
@@ -89,11 +90,13 @@ export function readOsv(body: unknown, c: ReconComponent): ReconKnownVuln[] {
     const cve = aliases.find((a: string) => /^CVE-\d{4}-\d+$/.test(a));
     const id = cve ?? (typeof o.id === "string" ? o.id : "");
     if (!id) continue;
+    const refs = osvExploitRefs(o);
     out.push({
       id, component: c.name, version: c.version, source: "osv",
       severity: sevOf(obj(o.database_specific).severity),
       summary: clip(o.summary ?? o.details, 220),
       ...(typeof o.published === "string" ? { published: o.published.slice(0, 10) } : {}),
+      ...(refs.length ? { exploit: { references: refs } } : {}),
     });
   }
   return out;
@@ -110,11 +113,13 @@ export function readNvd(body: unknown, c: ReconComponent): ReconKnownVuln[] {
     const metric = [metrics.cvssMetricV40, metrics.cvssMetricV31, metrics.cvssMetricV30, metrics.cvssMetricV2].find((m) => Array.isArray(m) && m.length);
     const first = obj(metric?.[0]);
     const en = (Array.isArray(cve.descriptions) ? cve.descriptions : []).find((d: unknown) => obj(d).lang === "en");
+    const refs = nvdExploitRefs(cve);
     out.push({
       id: cve.id, component: c.name, version: c.version, source: "nvd",
       severity: sevOf(obj(first.cvssData).baseSeverity ?? first.baseSeverity),
       summary: clip(obj(en).value, 220),
       ...(typeof cve.published === "string" ? { published: cve.published.slice(0, 10) } : {}),
+      ...(refs.length ? { exploit: { references: refs } } : {}),
     });
   }
   return out;
@@ -127,6 +132,8 @@ function worstFirst(a: ReconKnownVuln, b: ReconKnownVuln): number {
 
 export interface LookupResult {
   vulns: ReconKnownVuln[];
+  /** Exploit-intelligence sources that could not be read this time. */
+  exploitSourcesDown?: string[];
   /** Components a database could not be asked about (it was unreachable, or the NVD allowance for this lookup was used up). */
   unchecked: string[];
 }
@@ -165,7 +172,9 @@ export async function lookupKnownVulns(
       unchecked.push(label);
     }
   }
-  return { vulns: vulns.slice(0, MAX_PER_LOOKUP), unchecked };
+  // What is known about each one being exploited, from CISA KEV and EPSS. Only the CVE ids are sent.
+  const intel = await addExploitInfo(vulns.slice(0, MAX_PER_LOOKUP), { fetch: fetchImpl as never }).catch(() => ({ vulns: vulns.slice(0, MAX_PER_LOOKUP), unavailable: ["CISA KEV", "EPSS"] }));
+  return { vulns: intel.vulns, unchecked, ...(intel.unavailable.length ? { exploitSourcesDown: intel.unavailable } : {}) };
 }
 
 /** Is the live lookup on? Off with RECON_CVE_LOOKUP=off (an air-gapped runner, or a rule against outside calls). */

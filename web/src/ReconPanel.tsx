@@ -12,7 +12,7 @@ import { reconMemoryForget, reconMemoryGet, reconSessionForget, reconSessionGet,
 import { Dialog } from "./Dialog";
 import { formatTokens } from "./format";
 import {
-  chainPassNote, keptNote, memoryNote, memorySummary, pathsUsing, progressLabel, checkBadge, proofBadge, RETEST_LABEL, splitLeads, targetLines, retestStopReason, retestSummary,
+  chainPassNote, keptNote, memoryNote, memorySummary, pathsUsing, progressLabel, checkBadge, exploitBadges, proofBadge, RETEST_LABEL, splitLeads, targetLines, retestStopReason, retestSummary,
   sessionNote, sessionSummary, splitPaths, stoppedAt, writesNote,
 } from "./reconView";
 import type { ReconChain, ReconEnv, ReconFinding, ReconMemoryTarget, ReconPairing, ReconRetest, ReconSessionInfo, ReconState } from "../../shared/agent";
@@ -450,7 +450,7 @@ function KnownList({ recon }: { recon: ReconState }) {
     <div className="recon-section">
       <div className="perm-title recon-title recon-title-lead">Known vulnerabilities · {known.length} listed for {components.length} fingerprinted {components.length === 1 ? "component" : "components"}</div>
       <div className="hint">
-        Looked up during the run in OSV and NVD for: {components.map((c) => `${c.name} ${c.version}`).join(", ")}. A listing is about the version, not this target: it is a lead until a finding shows it applies.
+        Looked up during the run in OSV and NVD, with CISA KEV and EPSS for what is being exploited, for: {components.map((c) => `${c.name} ${c.version}`).join(", ")}. A listing is about the version, not this target: it is a lead until a finding shows it applies.
         {recon.uncheckedComponents?.length ? ` Could not be checked: ${recon.uncheckedComponents.join(", ")}.` : ""}
       </div>
       {known.length > 0 && (
@@ -458,7 +458,11 @@ function KnownList({ recon }: { recon: ReconState }) {
           {known.map((v) => (
             <li key={`${v.id}:${v.component}`}>
               <span className="badge recon-id">{v.id}</span> <span className={"badge sev-" + (v.severity ?? "none")}>{v.severity ?? "n/a"}</span>{" "}
+              {exploitBadges(v).map((b) => <span key={b.text} className={`badge proof-${b.kind}`} title={b.title}>{b.text}</span>)}{" "}
               {v.component} {v.version}{v.published ? ` · ${v.published}` : ""} · {v.summary}
+              {v.exploit?.references?.length ? (
+                <div className="hint">Exploit or proof of concept referenced: {v.exploit.references.map((r, i) => <span key={r}>{i ? ", " : ""}<span className="mono">{r}</span></span>)}</div>
+              ) : null}
             </li>
           ))}
         </ul>
