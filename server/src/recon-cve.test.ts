@@ -95,8 +95,11 @@ describe("the lookup", () => {
     expect(cpeFor("Some Thing", "1.0")).toBe("cpe:2.3:a:*:some_thing:1.0");
     const urls: string[] = [];
     const fetchImpl = async (url: string) => { urls.push(url); return { ok: true, status: 200, json: async () => ({ vulnerabilities: [] }) }; };
-    await lookupKnownVulns([{ name: "apache", version: "2.4.49" }, { name: "httpd", version: "2.4.49" }], { fetch: fetchImpl, wait: async () => {}, msf: null });
-    expect(urls.filter((u) => u.includes("nvd.nist.gov"))).toHaveLength(1);
+    const waits: number[] = [];
+    await lookupKnownVulns([{ name: "apache", version: "2.4.49" }, { name: "httpd", version: "2.4.49" }], { fetch: fetchImpl, wait: async (ms) => { waits.push(ms); }, msf: null });
+    expect(urls.filter((u) => new URL(u).hostname === "services.nvd.nist.gov")).toHaveLength(1);
+    expect(waits).toEqual([]); // the second spelling costs no request, so no gap either
+    expect(cpeFor("constructor", "1.0")).toBe("cpe:2.3:a:*:constructor:1.0"); // a name is looked up, never an inherited property
   });
 
   it("never throws: a database that fails leaves its components unchecked", async () => {

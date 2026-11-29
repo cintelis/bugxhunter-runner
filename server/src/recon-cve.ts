@@ -154,7 +154,7 @@ const NVD_PRODUCTS: Readonly<Record<string, string>> = {
 /** The CPE NVD is asked about: a known product's vendor and name, or any vendor with the name as given. */
 export function cpeFor(name: string, version: string): string {
   const key = name.trim().toLowerCase().replace(/[\s_]+/g, " ");
-  const product = NVD_PRODUCTS[key] ?? `*:${key.replace(/[^a-z0-9._-]/g, "_")}`;
+  const product = (Object.hasOwn(NVD_PRODUCTS, key) ? NVD_PRODUCTS[key] : undefined) ?? `*:${key.replace(/[^a-z0-9._-]/g, "_")}`;
   return `cpe:2.3:a:${product}:${version.toLowerCase()}`;
 }
 
@@ -183,11 +183,11 @@ export async function lookupKnownVulns(
         }), c));
         continue;
       }
+      const cpe = cpeFor(c.name, c.version);
+      if (asked.has(cpe)) continue;   // "apache 2.4.49" and "httpd 2.4.49" are one product: no second request, wait or use of the allowance
       if (nvd >= MAX_NVD) { unchecked.push(label); continue; }
       if (nvd > 0) await wait(NVD_GAP_MS);
       nvd += 1;
-      const cpe = cpeFor(c.name, c.version);
-      if (asked.has(cpe)) continue;   // "apache 2.4.49" and "httpd 2.4.49" are one product
       asked.add(cpe);
       keep(readNvd(await getJson(fetchImpl, `https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=${encodeURIComponent(cpe)}&resultsPerPage=50`), c));
     } catch {
