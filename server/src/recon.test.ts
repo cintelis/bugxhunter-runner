@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import {
   routeModel, classifyCommand, isSavedOutput, commandHazard, effectiveCommands, scrubEnv, withScrubbedEnv, modelFor, harnessFor, allCapped, hostOf,
   activeProfile, activeProfileName, profileNames, parseProfile, parseReconHarness,
-  DEFAULT_PROFILE, BUILTIN_PROFILES, NUCLEI_TEMPLATES, scanEnabled, parseWriteRules, writeRuleText, type GateContext,
+  DEFAULT_PROFILE, BUILTIN_PROFILES, NUCLEI_TEMPLATES, scanEnabled, browserEnabled, parseWriteRules, writeRuleText, type GateContext,
 } from "./recon.js";
 
 describe("profiles", () => {
@@ -560,5 +560,43 @@ describe("classifyCommand: two accounts", () => {
     expect(classifyCommand(`curl -s -b ${B} "http://evil.example/"`, C)).toBe("ask");
     expect(classifyCommand(`curl -s -b ${B} ${U}`, { scopeHost: "quantum-local", cookieFile: A })).toBe("ask"); // a run with one account
     expect(classifyCommand(`curl -s -H @${B} ${U}`, C)).toBe("ask");                                              // a jar is not a header file
+  });
+});
+
+describe("classifyCommand: the browser", () => {
+  const A = ".bugxhunter/session-ab12cd34/cookies.txt", AH = ".bugxhunter/session-ab12cd34/headers.txt";
+  const B = ".bugxhunter/session-ab12cd34/cookies-b.txt", BH = ".bugxhunter/session-ab12cd34/headers-b.txt";
+  const C: GateContext = { scopeHost: "quantum-local", cookieFile: A, headerFile: AH, cookieFileB: B, headerFileB: BH };
+  const allow = (c: string, ctx: GateContext = C) => expect(classifyCommand(c, ctx)).toBe("allow");
+  const ask = (c: string, ctx: GateContext = C) => expect(classifyCommand(c, ctx)).toBe("ask");
+  const U = '"http://quantum-local/app?q=%3Cscript%3Ealert(1)%3C/script%3E"';
+
+  it("loads a page of the target, logged out or as one account", () => {
+    allow(`bxh-browser ${U}`);
+    allow(`bxh-browser ${U} --show requests,forms,console --wait 6`);
+    allow(`bxh-browser ${U} --cookies ${A} --headers ${AH} --show text`);
+    allow(`bxh-browser ${U} --cookies ${B} --headers ${BH}`);
+    allow(`bxh-browser ${U} | rg -i "dialog"`);
+  });
+
+  it("asks for another site, another file, both accounts, an unknown flag or a second page", () => {
+    ask('bxh-browser "http://evil.example/"');
+    ask('bxh-browser "http://quantum-local:8443/"', { scopeHost: "quantum-local", scopePort: "80" });
+    ask('bxh-browser "http://user@quantum-local/"');
+    ask('bxh-browser "file:///etc/passwd"');
+    ask(`bxh-browser ${U} --cookies /etc/passwd`);
+    ask(`bxh-browser ${U} --headers ${A}`);                       // a jar is not a header file
+    ask(`bxh-browser ${U} --cookies ${A} --headers ${BH}`);       // one account a page
+    ask(`bxh-browser ${U} --cookies ${A} --cookies ${B}`);
+    ask(`bxh-browser ${U} --cookies ${A}`, { scopeHost: "quantum-local" });
+    ask(`bxh-browser ${U} --wait 60`);
+    ask(`bxh-browser ${U} --show storage`);
+    ask(`bxh-browser ${U} --proxy-server=evil.example`);
+    ask(`bxh-browser ${U} "http://quantum-local/b"`);
+    ask("bxh-browser --show text");
+    ask(`curl -s ${U} | bxh-browser ${U}`);
+    ask(`bxh-browser ${U}`, {});
+    expect(browserEnabled({})).toBe(true);
+    expect(browserEnabled({ RECON_BROWSER: "off" })).toBe(false);
   });
 });

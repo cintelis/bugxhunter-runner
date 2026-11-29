@@ -454,6 +454,7 @@ and what counts as a finding. The security model is in
 | Have the program itself confirm the kinds of finding it can test | [Confirmation checks](#confirmation-checks) |
 | See how findings combine | [Attack paths](#attack-paths) |
 | Start from what scanners see before the model spends a token on guessing | [Scanner first pass](#scanner-first-pass) |
+| See what a browser does with a page, and whether injected script runs | [The browser](#the-browser) |
 | Check what the target runs against today's known vulnerabilities | [Known vulnerabilities](#known-vulnerabilities) |
 | Not lose what was noticed along the way | [Leads](#leads) |
 | Build on earlier runs, and keep results across restarts | [Memory](#memory) |
@@ -617,6 +618,43 @@ every one a `GET`, in 50 seconds in a measured run.
 A retest does not scan. Set `RECON_SCAN=off` to start runs without the first pass. An agent
 image from before this version has no vetted folder: `nuclei` then finds no templates and
 the executor moves on. The lean image has no scanners at all.
+
+### The browser
+
+`curl` shows what the server sends, not what a browser does with it. A page that builds
+itself with JavaScript, a redirect a script performs, the API calls a page makes on its own,
+markup that would run: those need a browser. The agent image carries Chromium and one small
+tool over it, `bxh-browser` (`docker/bxh-browser.mjs`, no dependency beyond Node), and a run
+is told about it:
+
+```
+bxh-browser "https://target/app?q=…" --show requests,forms,console
+```
+
+It loads that one page and prints what happened: the status and final URL, every request
+the page made, its forms and their fields, console output, links and text on request, any
+dialog that opened, and anything it blocked. The gate answers for it without a person when
+the URL is the in-scope origin, in the same way as a `curl` read. What makes that safe is
+built into the tool:
+
+- **It clicks and types nothing.** One page, loaded, read, closed.
+- **Only `GET` and `HEAD` leave the browser**, to any host. A `POST` the page makes on its own
+  (a GraphQL query, an analytics beacon) is blocked and listed, so loading a page changes
+  nothing on the target. A page that needs such a call to draw itself will be incomplete.
+- **The top frame stays on the target.** A navigation or redirect to another site is blocked
+  and listed, which is also how a script-driven open redirect shows.
+- **A session goes to the target only.** With `--cookies` and `--headers` on the run's
+  [session files](#logged-in-targets), cookies go where their domain allows and the headers
+  go to the target's origin and nowhere else. One account a page.
+- **A dialog is dismissed and reported.** An `alert` that carries a marker the executor chose
+  is proof that injected script ran in that page; `curl` can only show that it was reflected.
+
+Limits. Subresources (scripts, styles, images) are fetched from wherever the page names, as
+any visitor's browser would. WebSockets are not intercepted. Chromium runs without its own
+sandbox, because the agent container has no capabilities to build one with: the container is
+the boundary, as for every tool the agent runs, so a browser exploit served by a hostile
+target would land in the agent container. It adds about 350 MB to the agent image; the lean
+image has no browser, and the tool says so. Set `RECON_BROWSER=off` to leave it out of a run.
 
 ### Known vulnerabilities
 
@@ -909,6 +947,7 @@ nobody is there to unlock.
 | `SCX_PROXY_TOKEN` | unset | Enables the `/scx/v1` key proxy for the sandboxed agent |
 | `RECON_CVE_LOOKUP` | on | `off` stops a run from looking up [known vulnerabilities](#known-vulnerabilities) in OSV and NVD |
 | `RECON_SCAN` | on | `off` stops a run from starting with the [scanner first pass](#scanner-first-pass) |
+| `RECON_BROWSER` | on | `off` stops a run from being told about [the browser](#the-browser) |
 | `RECON_PROFILE` | `recon-balanced` (`recon-open` without an Anthropic key) | Model profile for [supervised recon](#supervised-recon); `RECON_PROFILES_FILE` adds your own (JSON) |
 | `RECON_EXECUTOR_MODEL`, `RECON_TRIAGE_MODEL`, `RECON_VERIFY_MODEL`, `RECON_ESCALATE_MODEL` | from the profile | One recon role's model, as `provider/model` |
 | `RECON_ESCALATE_AFTER` | `2` | Stuck rounds before the executor moves to the escalation model |
