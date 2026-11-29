@@ -31,6 +31,20 @@ export function proofBadge(proof: "quoted" | "unmatched" | "unquoted" | undefine
   }
 }
 
+const CHECK_NAMES: Record<string, string> = {
+  "open-redirect": "open redirect", "reflected-input": "reflected input", "cors-credentials": "CORS with credentials",
+  "missing-header": "missing header", "cookie-flag": "cookie flag", "cross-account": "cross-account access",
+};
+
+/** The badge for a confirmation check: whether the program itself saw the weakness in this run's requests and responses. */
+export function checkBadge(check: { kind: string; result: "confirmed" | "not-shown"; why: string } | undefined): { text: string; kind: "ok" | "warn"; title: string } | null {
+  if (!check) return null;
+  const name = CHECK_NAMES[check.kind] ?? check.kind;
+  return check.result === "confirmed"
+    ? { text: `confirmed by check: ${name}`, kind: "ok", title: `The program tested this itself on the run's own requests and responses: ${check.why}.` }
+    : { text: `check not shown: ${name}`, kind: "warn", title: `The program could not see this in the run's own requests and responses: ${check.why}. The finding rests on the verifier's reading.` };
+}
+
 /** The leads a run still has open, and how many it closed. */
 export function splitLeads(leads: readonly { status: "open" | "closed" }[] | undefined): { open: number; closed: number } {
   const all = leads ?? [];

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  chainPassNote, keptNote, memoryNote, memorySummary, pathsUsing, progressLabel, proofBadge, retestStopReason, retestSummary,
+  chainPassNote, keptNote, memoryNote, memorySummary, pathsUsing, progressLabel, proofBadge, checkBadge, writesNote, retestStopReason, retestSummary,
   batchSummary, sessionNote, sessionSummary, splitLeads, splitPaths, stoppedAt, targetLines, workerNote,
 } from "./reconView";
 import type { ReconChain } from "../../shared/agent";
@@ -126,6 +126,22 @@ describe("retest notes", () => {
     expect(retestStopReason({ mode: "retest", stopped: "done" })).toBe("every remembered finding was retested");
     expect(retestStopReason({ mode: "retest", stopped: "budget" })).toBeNull();
     expect(retestStopReason({ stopped: "done" })).toBeNull();
+  });
+});
+
+describe("checkBadge and writesNote", () => {
+  it("says whether the program saw the weakness itself, and why", () => {
+    expect(checkBadge(undefined)).toBeNull();
+    expect(checkBadge({ kind: "open-redirect", result: "confirmed", why: "https://t/login answered 302 with Location on example.org" }))
+      .toMatchObject({ text: "confirmed by check: open redirect", kind: "ok" });
+    const no = checkBadge({ kind: "cross-account", result: "not-shown", why: "this run was given one account" })!;
+    expect(no).toMatchObject({ text: "check not shown: cross-account access", kind: "warn" });
+    expect(no.title).toContain("one account");
+    expect(checkBadge({ kind: "new-kind", result: "confirmed", why: "w" })!.text).toBe("confirmed by check: new-kind");
+  });
+  it("lists a run's write allowlist", () => {
+    expect(writesNote({})).toBeNull();
+    expect(writesNote({ writes: ["POST /cart/check", "PUT /api/profile/*"] })).toBe("Writes allowed without asking: POST /cart/check, PUT /api/profile/*.");
   });
 });
 
