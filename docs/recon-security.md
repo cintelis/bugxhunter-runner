@@ -59,7 +59,16 @@ them under bash or sh; the cmd.exe cases above are what it found. The allowlist:
   review found the first version comparing the resolved form.) A `_method` parameter in the
   URL or the body asks, and so does a method-override header, on any request: frameworks
   read those as the real method. `-X` must be in upper case (curl sends it as typed), and
-  `--retry` with a write asks. One body at most,
+  `--retry` with a write asks.
+  A JSON body is the one place the gate reads a single-quoted word with quotes and spaces in
+  it, and only when the agent's shell is known to be a POSIX one (`posixShell`: the Docker
+  agent, or a runner on Linux or macOS), where such a word is literal to its last character.
+  The gate finds it with its own scanner: a single-quoted word that starts outside every
+  double-quoted string, is the value of `-d` or `--data-raw` in a first-stage `curl`, and ends
+  at a space or the end of the command. It replaces the word with a plain token, reads the
+  rest of the command by the usual rules, and judges the body as data: valid JSON, printable
+  ASCII, at most 4,096 characters, no `_method`. On Windows without Docker it still asks:
+  cmd.exe does not treat `'` as a quote. One body at most,
   through `-d`/`--data` (a leading `@`, which reads a file, asks) or `--data-raw`, up to 4,096
   characters; `--data-binary`, `--data-urlencode`, `-F`, `-T` and `--json` are on no list.
   `-I` with a write asks, and so does `-X` given twice. A rule is a path on the in-scope

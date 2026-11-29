@@ -273,6 +273,48 @@ export interface GateContext {
   headerFileB?: string;
   /** Requests that change state which this run may send without a person: the run's write allowlist. */
   writes?: readonly WriteRule[];
+  /**
+   * The agent's shell is a POSIX one (the Docker agent, or a runner on Linux or macOS), where a
+   * single-quoted word is literal to the last character. Only then may a write carry a JSON
+   * body, which cannot be written without quotes inside quotes.
+   */
+  posixShell?: boolean;
+  /** Set by the gate itself once it has lifted a JSON body out of the command. */
+  jsonBodyLifted?: boolean;
+}
+
+/** What stands in for a lifted JSON body while the rest of the command is read. */
+const JSON_BODY_TOKEN = "BXHJSONBODY";
+
+/**
+ * Find the one place a JSON body may be: a single-quoted word, outside any double quotes,
+ * that is the value of `-d` or `--data-raw` and ends at a space or the end of the command.
+ * Returns the command with that word replaced by a plain token, and the body. A POSIX shell
+ * passes such a word through untouched, whatever is in it, so the gate can read the rest of
+ * the command by its usual rules and judge the body as data.
+ */
+export function liftJsonBody(command: string): { command: string; body: string } | null {
+  let dq = false;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (dq) { if (c === '"') dq = false; continue; }
+    if (c === '"') { dq = true; continue; }
+    if (c !== "'") continue;
+    const end = command.indexOf("'", i + 1);
+    if (end < 0) return null;
+    const before = command.slice(0, i), after = command[end + 1];
+    if (/(?:^|[ \t])(?:-d|--data-raw)[ \t]+$/.test(before) && (after === undefined || after === " " || after === "\t")) {
+      return { command: before + JSON_BODY_TOKEN + command.slice(end + 1), body: command.slice(i + 1, end) };
+    }
+    i = end;
+  }
+  return null;
+}
+
+/** Is this a body the gate will let a listed write carry: JSON, printable, of bounded length, and not a method override? */
+function jsonBodyOk(body: string): boolean {
+  if (body.length > MAX_WRITE_BODY || /[^\x20-\x7e]/.test(body) || !/^[{[]/.test(body) || /_method/i.test(body)) return false;
+  try { JSON.parse(body); return true; } catch { return false; }
 }
 
 /** One line of a run's write allowlist: a method and a path, exact or (`prefix`) everything under it. */
@@ -426,6 +468,18 @@ const CURL_SAFE_NOVAL_LETTERS = new Set([..."sSiIkfgq#v64"]);
  */
 export function classifyCommand(command: string, ctx: GateContext = {}): "allow" | "ask" {
   if (!command) return "ask";
+  // A JSON body for a listed write, on a POSIX shell only: lift it out, judge it as data, and read
+  // the rest of the command by the rules below. Everything else about the request is checked as ever.
+  if (ctx.posixShell && ctx.writes?.length && !ctx.jsonBodyLifted) {
+    const lifted = liftJsonBody(command);
+    if (lifted) {
+      if (command.includes(JSON_BODY_TOKEN) || !jsonBodyOk(lifted.body)) return "ask";
+      // The body belongs to the request itself: a curl in the first stage, and nowhere else (`cut -d` takes a value too).
+      const stages = commandStages(lifted.command);
+      if (!stages || stages[0]?.[0] !== "curl" || stages.slice(1).some((st) => st.includes(JSON_BODY_TOKEN))) return "ask";
+      return classifyCommand(lifted.command, { ...ctx, jsonBodyLifted: true });
+    }
+  }
   // Shell metacharacters make a string's effect shell-dependent and unpredictable.
   // Reject them all: the allowed subset then runs identically via argv or a shell.
   // (`|` is handled by splitting into stages; `||` leaves an empty stage -> ask.)

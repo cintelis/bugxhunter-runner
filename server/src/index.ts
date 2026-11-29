@@ -869,6 +869,8 @@ async function launchRecon(directory: string, sessionID: string, b: ReconLaunch,
     session,
     writes: writes.rules,
     browser: browserEnabled(),
+    // The Docker agent is Linux. A local agent runs in this machine's shell, which on Windows may not be a POSIX one.
+    posixShell: Boolean(REMOTE_URL) || process.platform !== "win32",
     sessionID,
     scope,
     objective: String(b.objective ?? ""),

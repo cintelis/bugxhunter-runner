@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import {
   routeModel, classifyCommand, isSavedOutput, commandHazard, effectiveCommands, scrubEnv, withScrubbedEnv, modelFor, harnessFor, allCapped, hostOf,
   activeProfile, activeProfileName, profileNames, parseProfile, parseReconHarness,
-  DEFAULT_PROFILE, BUILTIN_PROFILES, NUCLEI_TEMPLATES, scanEnabled, browserEnabled, parseWriteRules, writeRuleText, type GateContext,
+  DEFAULT_PROFILE, BUILTIN_PROFILES, NUCLEI_TEMPLATES, scanEnabled, browserEnabled, parseWriteRules, writeRuleText, liftJsonBody, type GateContext,
 } from "./recon.js";
 
 describe("profiles", () => {
@@ -598,5 +598,50 @@ describe("classifyCommand: the browser", () => {
     ask(`bxh-browser ${U}`, {});
     expect(browserEnabled({})).toBe(true);
     expect(browserEnabled({ RECON_BROWSER: "off" })).toBe(false);
+  });
+});
+
+describe("classifyCommand: a JSON body on a listed write (POSIX shell only)", () => {
+  const { rules } = parseWriteRules("POST /api/items\nPUT /api/profile/*");
+  const P: GateContext = { scopeHost: "quantum-local", writes: rules, posixShell: true };
+  const allow = (c: string, ctx: GateContext = P) => expect(classifyCommand(c, ctx)).toBe("allow");
+  const ask = (c: string, ctx: GateContext = P) => expect(classifyCommand(c, ctx)).toBe("ask");
+  const J = `curl -s -i -X POST "http://quantum-local/api/items" -H "Content-Type: application/json"`;
+
+  it("sends valid JSON in single quotes without a person", () => {
+    allow(`${J} -d '{"name":"test item","tags":["a","b"],"n":1}'`);
+    allow(`${J} --data-raw '[{"op":"replace","path":"/name","value":"x; y | z $HOME"}]'`);   // literal to a POSIX shell, and data to the server
+    allow(`curl -s -X PUT "http://quantum-local/api/profile/42" -d '{"bio":"hello"}' | jq .`);
+    expect(liftJsonBody(`${J} -d '{"a":1}'`)).toEqual({ command: `${J} -d BXHJSONBODY`, body: '{"a":1}' });
+  });
+
+  it("asks when the shell may not be a POSIX one, or the run has no list", () => {
+    ask(`${J} -d '{"a":1}'`, { scopeHost: "quantum-local", writes: rules });
+    ask(`${J} -d '{"a":1}'`, { scopeHost: "quantum-local", posixShell: true });
+  });
+
+  it("asks for a body that is not JSON, overrides the method, is too long, or is not the request's own", () => {
+    ask(`${J} -d 'name=x; rm -rf /'`);
+    ask(`${J} -d '{"a":1'`);
+    ask(`${J} -d '{"_method":"DELETE"}'`);
+    ask(`${J} -d '{"a":"${"x".repeat(5000)}"}'`);
+    ask(`${J} -d '{"a":"café"}'`);
+    ask(`${J} -d '{"a":1}' -d '{"b":2}'`);                                       // one body
+    ask(`${J} -d '{"a":1}'-o x`);                                                // the word must end at a space
+    ask(`${J} -d '{"a":1}' -o out.txt`);
+    ask(`${J} -d '{"a":1}' ; id`);
+    ask(`${J} -d '{"a":1}' BXHJSONBODY`);
+    ask(`curl -s -X POST "http://quantum-local/api/other" -d '{"a":1}'`);        // not a listed path
+    ask(`curl -s -X GET "http://quantum-local/api/items" -d '{"a":1}'`);
+    ask(`curl -s "http://quantum-local/api/items" | cut -d '{"a":1}' -f1`);      // -d of another program
+    ask(`curl -s -X POST "http://quantum-local/api/items" -H '{"a":1}'`);        // not the value of -d
+    ask(`curl -s -X POST "http://quantum-local/api/items" -H "X: y -d '{" -d "a=1" "}'"`); // a quote that starts inside double quotes is not a word
+  });
+
+  it("does not let a body hide the rest of the command (the lifted word starts outside double quotes)", () => {
+    // In bash: "X: -d 'a" is one word, EVIL is outside every quote, "b' c" is another word.
+    ask(`curl -s -X POST "http://quantum-local/api/items" -H "X: -d '[1]" -o /tmp/x "b' c"`);
+    expect(liftJsonBody(`curl -H "X: -d '[1]" -o /tmp/x "b' c"`)).toBeNull();
+    expect(liftJsonBody(`curl -d '[1]`)).toBeNull();
   });
 });

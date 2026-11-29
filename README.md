@@ -809,8 +809,11 @@ from a file). Everything else that changes state still asks, and so does:
   URL or the body, or an `X-HTTP-Method-Override` header. Without this a `POST /cart` rule
   would also have been a `DELETE /cart` on Rails, Laravel and others;
 - a write with `--retry`: a write is sent once;
-- a JSON body. Its inner quotes cannot be written in the one plain form the gate reads, so
-  the request goes to an approval card. Form bodies (`name=value&name=value`) run at once.
+- a JSON body when the agent's shell may not be a POSIX one (a runner started on Windows
+  without Docker). In Docker, and on Linux and macOS, a listed write may carry one, written
+  in single quotes: `-d '{"name":"value"}'`. It must parse as JSON, hold no apostrophe and no
+  `_method`, and be the request's only body. Form bodies (`name=value&name=value`) run at
+  once everywhere.
 
 The executor is told the list, and told that being allowed is not a reason to send: one
 write per hypothesis, the smallest harmless value, and a line afterwards saying what it
