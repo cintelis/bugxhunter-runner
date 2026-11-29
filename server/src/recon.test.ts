@@ -611,7 +611,7 @@ describe("classifyCommand: a JSON body on a listed write (POSIX shell only)", ()
   it("sends valid JSON in single quotes without a person", () => {
     allow(`${J} -d '{"name":"test item","tags":["a","b"],"n":1}'`);
     allow(`${J} --data-raw '[{"op":"replace","path":"/name","value":"x; y | z $HOME"}]'`);   // literal to a POSIX shell, and data to the server
-    allow(`curl -s -X PUT "http://quantum-local/api/profile/42" -d '{"bio":"hello"}' | jq .`);
+    allow(`curl -s -X PUT "http://quantum-local/api/profile/42" -H "content-type: application/json" -d '{"bio":"hello"}' | jq .`);
     expect(liftJsonBody(`${J} -d '{"a":1}'`)).toEqual({ command: `${J} -d BXHJSONBODY`, body: '{"a":1}' });
   });
 
@@ -636,6 +636,42 @@ describe("classifyCommand: a JSON body on a listed write (POSIX shell only)", ()
     ask(`curl -s "http://quantum-local/api/items" | cut -d '{"a":1}' -f1`);      // -d of another program
     ask(`curl -s -X POST "http://quantum-local/api/items" -H '{"a":1}'`);        // not the value of -d
     ask(`curl -s -X POST "http://quantum-local/api/items" -H "X: y -d '{" -d "a=1" "}'"`); // a quote that starts inside double quotes is not a word
+  });
+
+  it("closes what the third independent review found", () => {
+    // The key as the server reads it, not as it is typed.
+    ask(`${J} -d '{"\u005fmethod":"DELETE"}'`);
+    ask(`${J} -d '{"_\u006dethod":"DELETE","id":7}'`);
+    ask(`${J} -d '{"a":{"b":[{"__METHOD":"PUT"}]}}'`);
+    allow(`${J} -d '{"payment_method":"card","method_name":"x"}'`);                 // an ordinary field
+    // A JSON body goes as JSON, once: as a form a server would split it on & and decode %5Fmethod.
+    ask(`curl -s -X POST "http://quantum-local/api/items" -d '{"a":"&%5Fmethod=DELETE&b="}'`);
+    ask(`curl -s -X POST "http://quantum-local/api/items" -H "Content-Type: application/x-www-form-urlencoded" -d '{"a":1}'`);
+    ask(`${J} -H "Content-Type: text/plain" -d '{"a":1}'`);
+    ask(`${J} -d "a=1"`);                                                            // and a form body does not go as JSON
+    // The same trick in a form body and a URL, which the earlier rule read only as typed.
+    const W: GateContext = { scopeHost: "quantum-local", writes: rules };
+    ask('curl -s -X POST "http://quantum-local/api/items" -d "a=1&%5Fmethod=DELETE"', W);
+    ask('curl -s -X POST "http://quantum-local/api/items" -d "_%6dethod=DELETE"', W);
+    ask('curl -s -X POST "http://quantum-local/api/items?%5Fmethod=DELETE"', W);
+    ask('curl -s -X POST "http://quantum-local/api/items?.method=DELETE" -d "a=1"', W);
+    allow('curl -s -X POST "http://quantum-local/api/items" -d "payment_method=card&a=1"', W);
+    // Headers a proxy routes on defeat the rule's path on a write; on a read they are a probe.
+    ask('curl -s -X POST "http://quantum-local/api/items" -H "X-Original-URL: /admin/delete" -d "a=1"', W);
+    ask('curl -s -X POST "http://quantum-local/api/items" -H "X-Rewrite-URL: /admin" -d "a=1"', W);
+    allow('curl -s "http://quantum-local/api/items" -H "X-Original-URL: /admin"', W);
+    ask('curl -s "http://quantum-local/a" -H "X_HTTP_Method_Override: DELETE"', W);  // some stacks read _ as -
+    ask('curl -s "http://quantum-local/a" -H "Expect: 100-continue"', W);
+    // A word that starts with # is a comment to the shell: what follows is read here and never run.
+    ask(`curl -s -X POST "http://quantum-local/api/items" -A # -d '{"a":1}'`);
+    ask('curl -s "http://quantum-local/a" | grep -c #', W);
+    allow('curl -s "http://quantum-local/a#frag" -A "#1 agent"', W);                 // inside a word or a string it is text
+    allow('curl -s -# "http://quantum-local/a"', W);
+    // Reading a command costs time on the server's one thread.
+    ask(`curl ${"'a' ".repeat(5000)}`);
+    const t = Date.now();
+    classifyCommand(`curl ${"'a' ".repeat(3900)}`, P);
+    expect(Date.now() - t).toBeLessThan(1000);
   });
 
   it("does not let a body hide the rest of the command (the lifted word starts outside double quotes)", () => {
