@@ -38,8 +38,8 @@ XSS-Jhaddix.txt). Save findings under the project folder.
 
 ## Rust and Go
 
-Only the `-dev` image has the Rust and Go toolchains: check with `command -v cargo go` before
-you plan around either. Where a toolchain is present, a repository can be built, tested and
+The Rust and Go toolchains are only in an agent image built with `RUST=1` or `GO=1`: check with
+`command -v cargo go` before you plan around either. Where a toolchain is present, a repository can be built, tested and
 audited in place:
 - **Rust** (stable, via rustup, when present): `cargo build`, `cargo test`, `cargo clippy`, `cargo fmt`, and
   `cargo audit`, which checks `Cargo.lock` against the RustSec advisory database (it downloads
@@ -49,7 +49,7 @@ audited in place:
   newer Go downloads that toolchain automatically.
 
 Without them, a Rust or Go repository can still be read and reviewed. Say that the toolchain
-was not available, and that the `-dev` image has it, instead of installing one.
+was not available, and that the agent image can be built with it, instead of installing one.
 
 For a dependency review of a Rust or Go repo, run `cargo audit` or `govulncheck` alongside
 gitleaks and save the reports under the project folder. Downloaded crates and modules are not

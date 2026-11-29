@@ -102,8 +102,8 @@ RUN if [ "${CTFTOOLS:-$SECTOOLS}" = "1" ]; then set -eux; \
 # So the agent can build, test and audit Rust and Go repositories. Both are
 # opt-in: together they are about 900 MB (Rust 640, Go 270), the largest part
 # of what the image used to carry, and only an audit of such a repository uses
-# them. The published `-dev` flavour has both on top of the scan toolchain;
-# --build-arg RUST=1 / GO=1 adds one to any build.
+# them. --build-arg RUST=1 / GO=1 adds one to any build. There is no published
+# flavour with them: each flavour is two more builds to keep working per release.
 # gcc and libc6-dev are cargo's linker and Go's cgo; pkg-config and libssl-dev
 # cover the common openssl-sys crate. Both are owned by node, so the agent can
 # fetch crates and modules, add targets and install tools at run time.

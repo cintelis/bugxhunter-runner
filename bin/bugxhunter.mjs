@@ -4,7 +4,7 @@
  *
  *   bugxhunter                      run the runner here, UI on http://localhost:8790
  *   bugxhunter [--port N] [--dir P] [--no-open]
- *   bugxhunter docker [--slim|--dev|--full] the sandboxed stack: writes ~/.config/bugxhunter/docker
+ *   bugxhunter docker [--slim|--full] the sandboxed stack: writes ~/.config/bugxhunter/docker
  *                                   (compose file + .env secrets), pulls the signed images
  *                                   matching this version, starts it, opens the UI.
  *                                   With args, runs `docker compose <args>` there (down, logs…).
@@ -42,8 +42,7 @@ if (flag("--help") || flag("-h")) {
   bugxhunter docker                the sandboxed stack via Docker (writes ~/.config/bugxhunter/docker, pulls the
                                    signed images for v${pkg.version}, starts, opens the UI)
     --slim                         the agent image without the scan toolchain: half the download, code review only
-    --dev                          the agent image with the Rust and Go toolchains as well, to build and audit such repositories
-    --full                         back to the default image (the scan toolchain and the browser)
+    --full                         back to the full image (the default)
   bugxhunter docker <args>         docker compose <args> in that folder, e.g. down, logs -f, ps
   bugxhunter docker export <path> [dest]
                                    copy a file or folder out of /workspace into dest (default: here);
@@ -118,8 +117,8 @@ function openBrowser(url) {
 // --- docker mode ----------------------------------------------------------------------
 
 async function dockerMode(rest) {
-  const slim = flag("--slim"), full = flag("--full"), dev = flag("--dev");
-  rest = rest.filter((a) => a !== "--slim" && a !== "--full" && a !== "--dev");
+  const slim = flag("--slim"), full = flag("--full");
+  rest = rest.filter((a) => a !== "--slim" && a !== "--full");
   const dir = path.join(CONFIG_DIR, "docker");
   if (spawnSync("docker", ["compose", "version"], { stdio: "ignore" }).error) {
     console.error("Docker is not installed or not running. Install Docker Desktop (https://docs.docker.com/get-docker/) and try again.");
@@ -143,7 +142,6 @@ async function dockerMode(rest) {
   vals.set("BXH_VERSION", `v${pkg.version}`);
   // The agent flavour sticks until changed: `--slim` once, then plain `docker` keeps it.
   if (slim) vals.set("BXH_AGENT_FLAVOR", "-slim");
-  if (dev) vals.set("BXH_AGENT_FLAVOR", "-dev");
   if (full) vals.delete("BXH_AGENT_FLAVOR");
   const flavor = vals.get("BXH_AGENT_FLAVOR") ?? "";
   fs.writeFileSync(envFile, [...vals].map(([k, v]) => `${k}=${v}`).join("\n") + "\n", { mode: 0o600 });
