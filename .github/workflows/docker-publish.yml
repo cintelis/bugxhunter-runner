@@ -26,6 +26,8 @@ jobs:
           - { image: agent,  flavor: "",      arch: arm64 }
           - { image: agent,  flavor: "-slim", arch: amd64 }
           - { image: agent,  flavor: "-slim", arch: arm64 }
+          - { image: agent,  flavor: "-dev",  arch: amd64 }
+          - { image: agent,  flavor: "-dev",  arch: arm64 }
           - { image: render, flavor: "",      arch: amd64 }
           - { image: render, flavor: "",      arch: arm64 }
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
@@ -43,7 +45,11 @@ jobs:
           context: .
           file: docker/${{ matrix.image }}.Dockerfile
           platforms: linux/${{ matrix.arch }}
-          build-args: SECTOOLS=${{ matrix.flavor == '-slim' && '0' || '1' }}
+          # -slim: no scan toolchain. -dev: the scan toolchain plus the Rust and Go toolchains.
+          build-args: |
+            SECTOOLS=${{ matrix.flavor == '-slim' && '0' || '1' }}
+            RUST=${{ matrix.flavor == '-dev' && '1' || '0' }}
+            GO=${{ matrix.flavor == '-dev' && '1' || '0' }}
           tags: ghcr.io/${{ github.repository_owner }}/bugxhunter-${{ matrix.image }}
           outputs: type=image,push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true,compression=zstd,compression-level=3,force-compression=true
           cache-from: type=gha,scope=${{ matrix.image }}${{ matrix.flavor }}-${{ matrix.arch }}
@@ -76,8 +82,8 @@ jobs:
         run: |
           set -eu
           short="${GITHUB_SHA::7}"
-          for key in runner agent agent-slim render; do
-            image="${key%-slim}"; flavor="${key#"$image"}"
+          for key in runner agent agent-slim agent-dev render; do
+            image="${key%%-*}"; flavor="${key#"$image"}"
             ref="ghcr.io/${{ github.repository_owner }}/bugxhunter-$image"
             refs=""
             for f in /tmp/digests/$key-amd64 /tmp/digests/$key-arm64; do refs="$refs $ref@$(cat "$f")"; done

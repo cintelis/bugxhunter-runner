@@ -142,7 +142,7 @@ docker compose up -d --build          # build locally, or `docker compose pull &
 The images are multi-arch (linux/amd64 and linux/arm64, so Apple Silicon and Graviton run them
 natively) with zstd-compressed layers (Docker 23+). The agent image comes in two flavours: the
 default carries the scan toolchain (nuclei, nmap, httpx, katana, ffuf, gitleaks, testssl and
-wordlists), a headless browser and the Go toolchain; **`-slim`** leaves all of that out for code review only, about a third of
+wordlists) and a headless browser; **`-dev`** adds the Rust and Go toolchains to that (`npx bugxhunter docker --dev`); **`-slim`** leaves all of it out for code review only, about a third of
 the size (`npx bugxhunter docker --slim`, or `BXH_AGENT_FLAVOR=-slim` in `.env`). Open
 **http://localhost:8790** and set up the [vault](#key-vault) in the sidebar: it seals your SCX
 key and turns on passkey sign-in. (`setup.ps1 -CopyScxKey` copies
@@ -410,11 +410,12 @@ labs, CTFs). Build with `--build-arg SECTOOLS=0` to leave them out.
   `--build-arg CTFTOOLS=0` leaves them out; `CTFTOOLS=1` adds them to a slim build. gef, RsaCtfTool,
   Volatility 3, radare2 and rockyou install on demand into `/workspace/.tools` (recipes in
   `docker/agent-AGENTS.md`), and the agent's instructions carry a first-look playbook per category.
-- **Go:** `go` (with `govulncheck`), to build, test and audit Go repositories. `--build-arg GO=0`
-  leaves it out; `GO=1` adds it to a slim build.
-- **Rust, on request:** `cargo` (with `clippy`, `rustfmt` and `cargo audit` for RustSec advisories)
-  is no longer in the published image: at about 640 MB it was its largest part, and only a Rust
-  audit uses it. Build the agent image with `--build-arg RUST=1` to have it.
+- **Rust and Go, in the `-dev` flavour:** `cargo` (with `clippy`, `rustfmt` and `cargo audit` for
+  RustSec advisories) and `go` (with `govulncheck`), to build, test and audit Rust and Go
+  repositories. They are no longer in the default image: together about 900 MB, its largest part,
+  and only such an audit uses them. `npx bugxhunter docker --dev` (or `BXH_AGENT_FLAVOR=-dev` in
+  `.env`) selects the image that has both on top of everything in the default; `--full` goes back.
+  A local build takes `--build-arg RUST=1` or `GO=1` for one of them.
 - **Raw-socket:** `nmap`, `ping`, `traceroute`, `dig`/`host` (incl. zone transfer).
 - **Not included — LLM red-teaming:** `promptfoo` (~1.4 GB installed) and `garak` (~2 GB with
   CPU-only PyTorch, 5 GB+ if pip is left to pull the CUDA build) would more than double the image,
