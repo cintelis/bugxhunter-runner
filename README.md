@@ -779,7 +779,7 @@ Metasploit*. In such a run the executor is told about a command, `bxh-msf`:
 
 | Command | What it does | Who approves |
 |---|---|---|
-| `bxh-msf search "…"`, `bxh-msf info <type> <module>`, `bxh-msf result <id>` | reads Metasploit's catalogue, or the result of a scan this runner started | runs by itself, in any run |
+| `bxh-msf search "…"`, `bxh-msf info <type> <module>`, `bxh-msf result <id>` | reads Metasploit's catalogue, or the result of a check or scan this runner started | runs by itself, in any run |
 | `bxh-msf check exploit\|auxiliary <module> [NAME=value …]` | asks the module whether the target is vulnerable, without exploiting it | you, each time |
 | `bxh-msf run auxiliary scanner/<module> [NAME=value …]` | runs a scanner | you, each time |
 

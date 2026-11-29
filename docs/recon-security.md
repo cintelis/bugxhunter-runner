@@ -101,7 +101,7 @@ them under bash or sh; the cmd.exe cases above are what it found. The allowlist:
     `*/browser/*`, `multi/handler` and the like. Options are a twelve-name allowlist; any
     other name, a repeated name or a `file:` value is refused with the reason, never dropped.
     The runner then adds `RHOSTS`, `RPORT`, `SSL` (and `THREADS=1` for a scan) from the run's
-    scope. `result` reads only ids of scans this runner started.
+    scope. A check and a scan both answer with a job id and a uuid; `result` reads only uuids of checks and scans this runner started (it read the wrong field until v0.18.3, so no result could be read back).
   - **Where.** Owned-target mode is refused for `localhost`, loopback and bare host names:
     Metasploit resolves the name itself, on its own machine. The runner's own address is
     refused as a scope in any mode.

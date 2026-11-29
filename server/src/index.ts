@@ -137,7 +137,8 @@ app.post("/msf/v1/call", express.json({ limit: "64kb" }), async (req, res) => {
   audit("msf.call", { tool, args });
   try {
     const r = await client.call(tool, args, cmd.kind === "target" ? 600_000 : 60_000);
-    if (cmd.tool === "msf_module_execute") noteStarted(r.value);
+    // A check and a run both answer with a job and an id, read back with `bxh-msf result <id>`.
+    if (cmd.kind === "target") noteStarted(r.value);
     audit("msf.result", { tool, ok: r.ok, text: r.text.slice(0, 2000) });
     res.json({ ok: r.ok, result: r.value });
   } catch (e) {
