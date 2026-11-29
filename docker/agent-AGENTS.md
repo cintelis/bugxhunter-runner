@@ -38,14 +38,18 @@ XSS-Jhaddix.txt). Save findings under the project folder.
 
 ## Rust and Go
 
-The full image (not `-slim`; check with `command -v cargo go`) has both toolchains, so a Rust or
-Go repository can be built, tested and audited in place:
-- **Rust** (stable, via rustup): `cargo build`, `cargo test`, `cargo clippy`, `cargo fmt`, and
+The full image (not `-slim`) has the Go toolchain. Rust is only in an image built with
+`--build-arg RUST=1`: check with `command -v cargo go` before you plan around either. Where a
+toolchain is present, a repository can be built, tested and audited in place:
+- **Rust** (stable, via rustup, when present): `cargo build`, `cargo test`, `cargo clippy`, `cargo fmt`, and
   `cargo audit`, which checks `Cargo.lock` against the RustSec advisory database (it downloads
   the database on first run). `rustup target add` and `cargo install` work as the node user.
 - **Go**: `go build`, `go test`, `go vet`, and `govulncheck ./...`, Go's vulnerability scanner,
   which reports only the vulnerabilities the code actually reaches. A `go.mod` that asks for a
   newer Go downloads that toolchain automatically.
+
+Without `cargo`, a Rust repository can still be read and reviewed, and its `Cargo.lock` checked
+against the advisories by hand; say that the toolchain was not available instead of installing it.
 
 For a dependency review of a Rust or Go repo, run `cargo audit` or `govulncheck` alongside
 gitleaks and save the reports under the project folder. Downloaded crates and modules are not
