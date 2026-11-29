@@ -1079,9 +1079,9 @@ async function driveMainLoop(run: ReconRun, opts: ReconDriverOptions, gate: (p: 
 export async function driveRecon(opts: ReconDriverOptions): Promise<ReconRunResult> {
   const harness = resolveHarness(opts.harness);
   const run = new ReconRun(harness);
-  const { host: scopeHost, port: scopePort } = originOf(opts.scope);
+  const { host: scopeHost, port: scopePort, scheme: scopeScheme } = originOf(opts.scope);
   const gate = (p: ReconPermission) => reconGateDecision(p, {
-    scopeHost, scopePort, cookieFile: opts.session?.cookieFile, headerFile: opts.session?.headerFile,
+    scopeHost, scopePort, scopeScheme, cookieFile: opts.session?.cookieFile, headerFile: opts.session?.headerFile,
     cookieFileB: opts.session?.second?.cookieFile, headerFileB: opts.session?.second?.headerFile, writes: opts.writes, posixShell: opts.posixShell,
   });
   if (opts.retest?.length) {

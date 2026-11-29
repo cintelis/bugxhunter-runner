@@ -117,8 +117,22 @@ them under bash or sh; the cmd.exe cases above are what it found. The allowlist:
   speculation-rules prefetch and a trailing-dot name reached internal addresses, and that
   2,000 junk entries hid a blocked write. All of their pages were re-run against the proxy
   version in a container with no capabilities and no network: nothing but `GET` and `HEAD`
-  to permitted addresses arrived, also after `kill -9` of the tool mid-load. Limits: the
-  proxy version has not had its own independent review; subresource reads go to whatever
+  to permitted addresses arrived, also after `kill -9` of the tool mid-load. A third review,
+  of the proxy, re-ran 99 hostile pages with a packet capture beside the browser: no other
+  method, no socket and no internal address got through. It confirmed that Chromium still
+  resolved names itself for WebRTC (TURN and ICE-candidate host names, from a sandboxed
+  `srcdoc` frame whose first script runs before the guard), sending DNS queries with labels
+  of the page's choosing and, when orphaned, 72 queries in 20 seconds; that the scope host
+  was trusted by name on every request, so a name answering 127.0.0.1 on its second lookup
+  received the session headers there; that a broken chunked response threw in the proxy and
+  ended the run; that requests the HTTP parser rejected were dropped without a line in the
+  report; and that `kill -9` could leave cache files. Now the browser is started with
+  `--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1`, so it resolves nothing; the
+  proxy pins the target to its first address; addresses are judged with `net.BlockList`
+  ranges on their canonical form; a failed response is destroyed, not finished; dropped
+  requests and non-TLS tunnels are reported; and the watchdog stops every process of the
+  group before it removes the profile. Limits: these last fixes have not had their own
+  review; one mDNS packet for a fixed name can still leave with WebRTC; subresource reads go to whatever
   public hosts the page names; Chromium runs with `--no-sandbox` inside the agent
   container, so the container is the only boundary between a hostile page and the agent's
   files, the session files of the run included; the debugging port and the proxy port are

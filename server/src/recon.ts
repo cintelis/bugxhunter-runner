@@ -264,6 +264,8 @@ export interface GateContext {
   scopeHost?: string;
   /** In-scope port as a string ("8765", "80", "443"). */
   scopePort?: string;
+  /** The scheme the scope was given with ("http" or "https"), when it was given with one. */
+  scopeScheme?: string;
   /** The run's captured-session cookie jar (a path relative to the project): the one file `curl -b` may name. */
   cookieFile?: string;
   /** The run's captured-session header file: the one file `curl -H @…` may name. */
@@ -777,6 +779,8 @@ function okUrl(arg: string, ctx: GateContext): boolean {
   // The scheme goes with the port: http to port 443 would send a session in the clear to a TLS port.
   if (ctx.scopePort === "443" && u.protocol !== "https:") return false;
   if (ctx.scopePort === "80" && u.protocol !== "http:") return false;
+  // ...and on any other port when the scope said which: http to a TLS port on 8443 is the same mistake.
+  if (ctx.scopeScheme && u.protocol !== `${ctx.scopeScheme}:`) return false;
   return true;
 }
 
@@ -1000,10 +1004,11 @@ export function hostOf(scope: string): string | undefined {
 }
 
 /** The in-scope origin (host + normalized port) from a scope string or URL. */
-export function originOf(scope: string): { host?: string; port?: string } {
+export function originOf(scope: string): { host?: string; port?: string; scheme?: string } {
   try {
-    const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(scope) ? scope : `http://${scope}`);
-    return { host: u.hostname.toLowerCase(), port: u.port || (u.protocol === "https:" ? "443" : "80") };
+    const given = /^[a-z][a-z0-9+.-]*:\/\//i.test(scope);
+    const u = new URL(given ? scope : `http://${scope}`);
+    return { host: u.hostname.toLowerCase(), port: u.port || (u.protocol === "https:" ? "443" : "80"), ...(given && /^https?:$/.test(u.protocol) ? { scheme: u.protocol.slice(0, -1) } : {}) };
   } catch {
     return {};
   }

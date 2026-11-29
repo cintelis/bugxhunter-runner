@@ -679,7 +679,16 @@ test pages were then re-run in a container with no capabilities and no network: 
 socket or internal request reached the test servers, including after `kill -9` of the tool
 while a page sent a `POST` every five milliseconds, and no browser or profile was left.
 
-Limits. The proxy version has not itself been through an independent review. Subresources
+A third review, of the proxy itself, found that it held for every method, socket and
+internal address, and that the browser still looked names up on its own (WebRTC, from a
+sandboxed frame the guard reaches late), that a target's own name could be re-pointed at an
+internal address mid-run, and that one malformed response could end a run early. So the
+browser now resolves no name at all (the proxy does), the target is held to the address its
+name had when the run began, and those two faults are fixed with tests.
+
+Limits. The fixes from the third review have not themselves been reviewed. One multicast
+DNS packet can still leave when a page uses WebRTC with a `.local` candidate; it carries a
+fixed name, not the page's data. Subresources
 (scripts, styles, images) are read from whatever public hosts the page names, as any
 visitor's browser would. A page that needs a `POST` or a socket to draw itself (a GraphQL
 app, a live feed) will be incomplete. Chromium runs without its own sandbox, because the
