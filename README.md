@@ -712,6 +712,26 @@ seconds without a key, so one lookup asks it about five components at most and s
 requests; the rest are shown as not checked. Set `RECON_CVE_LOOKUP=off` to turn the lookup
 off, for a runner with no outside access.
 
+**Is it being exploited?** A CVE on a version says a weakness exists, not whether anyone can
+use it. For each CVE the lookup lists, the runner also asks, as the sources stand that day:
+
+- [CISA's Known Exploited Vulnerabilities catalogue](https://www.cisa.gov/known-exploited-vulnerabilities-catalog):
+  is it being used in real attacks, and by ransomware?
+- [EPSS](https://www.first.org/epss/) from FIRST: the estimated chance it is exploited
+  somewhere in the next thirty days;
+- the references OSV and NVD already mark as an exploit or a proof of concept.
+
+What is being exploited goes to the top of the list, for the executor and in the panel, with
+badges: *exploited in the wild*, *public exploit*, the EPSS figure. The executor is told to
+take those first and look harder, read-only, and to say so in what it hands over. The links
+to an exploit are shown to you in the panel and are not given to the agent: nothing fetches
+an exploit, and nothing runs one. Only CVE ids are sent to these sources. CISA's catalogue
+(about 2 MB) is fetched once in twelve hours; a source that is down leaves its part out.
+
+No badge means none of these sources knows of exploitation. It does not mean the weakness
+cannot be exploited: EPSS is a forecast, CISA lists what has been seen, and an exploit can
+exist without a database linking to it.
+
 ### Leads
 
 The executor keeps a list of what it noticed and did not get to: an identifier, a hidden

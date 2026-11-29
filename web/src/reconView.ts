@@ -45,6 +45,17 @@ export function checkBadge(check: { kind: string; result: "confirmed" | "not-sho
     : { text: `check not shown: ${name}`, kind: "warn", title: `The program could not see this in the run's own requests and responses: ${check.why}. The finding rests on the verifier's reading.` };
 }
 
+/** The badges for what is known about a listed vulnerability being exploited. Empty when nothing is known. */
+export function exploitBadges(v: { exploit?: { kev?: { added: string; ransomware: boolean }; epss?: number; references?: string[] } }): { text: string; kind: "warn" | "none"; title: string }[] {
+  const e = v.exploit;
+  if (!e) return [];
+  const out: { text: string; kind: "warn" | "none"; title: string }[] = [];
+  if (e.kev) out.push({ text: e.kev.ransomware ? "exploited · ransomware" : "exploited in the wild", kind: "warn", title: `In CISA's Known Exploited Vulnerabilities catalogue since ${e.kev.added}: this weakness is used in real attacks${e.kev.ransomware ? ", including by ransomware" : ""}. Whether it applies to this target is still for the run to show.` });
+  if (e.references?.length) out.push({ text: "public exploit", kind: "warn", title: "A vulnerability database references a public exploit or proof of concept for it. The run does not fetch or run it." });
+  if (e.epss !== undefined) out.push({ text: `EPSS ${(e.epss * 100).toFixed(e.epss < 0.1 ? 1 : 0)}%`, kind: e.epss >= 0.1 ? "warn" : "none", title: "FIRST's estimate of the chance this weakness is exploited somewhere in the next thirty days. A low figure does not make it safe." });
+  return out;
+}
+
 /** A worker's area as a short label: the part before the first colon, or the first few words. */
 export function areaName(area: string): string {
   const head = area.split(":")[0].trim();
