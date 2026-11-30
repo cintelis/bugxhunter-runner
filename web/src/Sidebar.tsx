@@ -467,11 +467,11 @@ export function Sidebar({
           href="https://www.anthropic.com/claude/mythos"
           target="_blank"
           rel="noopener noreferrer"
-          aria-label="Reviewed by Claude Mythos 5.1"
+          aria-label="Reviewed by Claude Mythos 5.2"
         >
           <span className="powered-by-lead">Reviewed by</span>
           <img className="powered-by-logo" src="/claude-logo-ivory.svg" alt="Claude" width="83" height="18" />
-          <span className="powered-by-model">Mythos 5.1</span>
+          <span className="powered-by-model">Mythos 5.2</span>
         </a>
       </div>
     </aside>
