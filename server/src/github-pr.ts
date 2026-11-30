@@ -57,21 +57,40 @@ export function workspaceClone(directory: unknown): GitHubClone {
   } catch {
     throw httpError(409, `${clone.directory} cannot be read as a clone.`);
   }
-  if (fold(path.relative(root, real)) !== fold(path.relative(path.resolve(CLONE_ROOT), path.resolve(clone.directory)))) {
+  const where = path.relative(path.resolve(CLONE_ROOT), path.resolve(clone.directory));
+  if (fold(path.relative(root, real)) !== fold(where)) {
     throw httpError(409, `${clone.directory} is a link to another folder. Pull requests are made from real folders only.`);
+  }
+  // Which repository a clone belongs to is read from its .git/config, which
+  // the agent can rewrite. The folder's place in the workspace is not the
+  // agent's to choose, so the two must agree: a clone of owner/name can only
+  // ever send a pull request to owner/name.
+  if (where.split(path.sep).join("/").toLowerCase() !== clone.fullName.toLowerCase()) {
+    throw httpError(409, `${clone.directory} says it is a clone of ${clone.fullName}, which is not where it sits in the workspace. Clone the repository again from the GitHub dialog.`);
   }
   return clone;
 }
 
-/** A small regular file under the clone's .git, or null. Never follows a link in the last step. */
+/**
+ * A small regular file under the clone's .git, or null. The file is opened
+ * once (without following a link in the last step, where the platform can say
+ * so) and checked through that handle, so it cannot be swapped between the
+ * check and the read.
+ */
 function gitFile(dir: string, rel: string): string | null {
-  const p = path.join(dir, ".git", ...rel.split("/"));
+  const root = path.resolve(dir, ".git");
+  const p = path.resolve(root, ...rel.split("/"));
+  if (!p.startsWith(root + path.sep)) return null;
+  let fd: number | undefined;
   try {
-    const st = fs.lstatSync(p);
+    fd = fs.openSync(p, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    const st = fs.fstatSync(fd);
     if (!st.isFile() || st.size > 32 * 1024 * 1024) return null;
-    return fs.readFileSync(p, "utf8");
+    return fs.readFileSync(fd, "utf8");
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -144,14 +163,17 @@ async function prepare(scratch: string, clone: GitHubClone, tok: string, wantBas
     base = head.branch && head.branch !== defaultBranch && (await branchExists(tok, clone.fullName, head.branch)) ? head.branch : defaultBranch;
   }
   const candidates = [head.commit, resolveRef(clone.directory, `refs/remotes/origin/${base}`)].filter((c): c is string => Boolean(c));
+  let refused: unknown;
   for (const commit of new Set(candidates)) {
     try {
       await scratchGit(scratch, ["fetch", "-q", "--depth", "1", "--no-tags", remoteUrl(clone.fullName), commit], { token: tok });
       return { base, defaultBranch, baseCommit: commit };
     } catch (e) {
-      if ((e as { status?: number }).status === 403) throw e; // the token was refused: the next commit would be too
+      // "GitHub does not have this commit" is expected for the first candidate; try the next.
+      if ((e as { status?: number }).status === 403) refused = e;
     }
   }
+  if (refused) throw refused; // nothing could be fetched and GitHub said why: the token was refused
   throw httpError(409, "Cannot tell which commit on GitHub these changes sit on. Update the clone (clone from GitHub → update & open) and try again.");
 }
 
@@ -288,7 +310,7 @@ export async function openPullRequest(request: PullRequestRequest): Promise<Pull
       } catch (e) {
         const err = e as { status?: number; message: string };
         if (/stale info|already exists|\[rejected\]/i.test(err.message)) throw httpError(409, `${clone.fullName} already has a branch named ${req.branch}. Choose another name.`);
-        if (err.status === 403) {
+        if (/returned error: 403|Permission to \S+ denied|Authentication failed|Repository not found/i.test(err.message)) {
           throw httpError(403, `GitHub refused the push to ${clone.fullName}. The BugXHunter app needs write access to this repository: accept its updated permissions on GitHub (choose repositories on GitHub), and check that your account may push there.`);
         }
         throw e;

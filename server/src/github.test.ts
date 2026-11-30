@@ -384,6 +384,21 @@ describe("pull requests (real git, local bare remote)", () => {
     expect(pr.resolveRef(dir(), "refs/heads/none")).toBeNull();
   });
 
+  it("refuses a clone whose config points at a different repository than its folder", async () => {
+    const origin = git(["config", "remote.origin.url"], dir()).trim();
+    git(["config", "remote.origin.url", path.join(remotes, "cintelis", "elsewhere.git")], dir());
+    try {
+      await expect(pr.previewPullRequest(dir())).rejects.toMatchObject({ status: 409, message: expect.stringContaining("cintelis/elsewhere") });
+      await expect(pr.openPullRequest({ directory: dir(), branch: "fix/x", title: "t", files: [{ file: "README.md", blob: null }] })).rejects.toMatchObject({ status: 409 });
+    } finally {
+      git(["config", "remote.origin.url", origin], dir());
+    }
+  });
+
+  it("names the git subcommand in an error, not a path", async () => {
+    await expect(github.git(["--git-dir", path.join(tmp, "no-such-repo"), "rev-parse", "HEAD"], null)).rejects.toMatchObject({ message: expect.stringMatching(/^git rev-parse failed/) });
+  });
+
   it("stops again when it is turned off", async () => {
     expect(github.setWrite(false)).toEqual({ enabled: false, locked: false });
     await expect(pr.previewPullRequest(dir())).rejects.toMatchObject({ status: 403 });

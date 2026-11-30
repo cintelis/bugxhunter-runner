@@ -113,7 +113,9 @@ export function gitAuthEnv(token: string): Record<string, string> {
  * credential is in the environment of as few processes as possible.
  */
 export async function git(args: string[], token: string | null, cwd?: string, opts: { env?: Record<string, string>; maxBuffer?: number } = {}): Promise<string> {
-  const verb = args.find((a) => !a.startsWith("-")) ?? args[0];
+  // The subcommand, for error messages: the first argument that is neither an option nor an option's value.
+  const takesValue = new Set(["-C", "-c", "--git-dir", "--work-tree"]);
+  const verb = args.find((a, i) => !a.startsWith("-") && !takesValue.has(args[i - 1])) ?? args[0];
   try {
     const { stdout } = await execFileP("git", args, {
       cwd, windowsHide: true, timeout: 15 * 60_000, maxBuffer: opts.maxBuffer ?? 8 * 1024 * 1024,
