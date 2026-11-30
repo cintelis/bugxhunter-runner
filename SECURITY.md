@@ -69,17 +69,43 @@ API keys and other secrets the app holds are sealed at rest in `vault.json`
 
 ## The GitHub sign-in
 
-The GitHub integration is read-only on both sides. On GitHub's side, the runner signs in to the
-public BugXHunter GitHub App with the device flow (no client secret exists, so there is nothing to
-leak from an open-source build). The app declares only **Contents: read-only** and **Metadata:
-read-only**, and a user token reaches only the repositories the app was installed on, so GitHub
-itself refuses anything beyond reading those. Revoke it any time under *Settings → Applications*.
-On the runner's side, the token pair lives in the vault like the model keys (in memory until a
-vault exists), is handed to git through a process-scoped config entry (`GIT_CONFIG_*`, so it is
-not on a command line and not in the clone's `.git/config`; credential helpers are disabled so
-nothing caches it), and never reaches the agent. The agent container receives a plain working copy
-in the shared workspace with an `https://github.com/...` origin and no credentials: it can read
-and scan the code, and cannot fetch, push or reach any other repository.
+The runner signs in to the public BugXHunter GitHub App with the device flow (no client secret
+exists, so there is nothing to leak from an open-source build). A user token reaches only the
+repositories the app was installed on. Revoke it any time under *Settings → Applications*.
+
+The token pair lives in the vault like the model keys (in memory until a vault exists), is handed
+to git through a process-scoped config entry (`GIT_CONFIG_*`, so it is not on a command line and
+not in the clone's `.git/config`; credential helpers are disabled so nothing caches it), and never
+reaches the agent. The agent container receives a plain working copy in the shared workspace with
+an `https://github.com/...` origin and no credentials: it can read and scan the code, and cannot
+fetch, push or reach any other repository.
+
+**Writing is off by default.** The app can be granted *Contents* and *Pull requests: read and
+write*, so the token may be able to write; what stops it is the runner. Every write goes through
+one switch ("Allow pull requests"), which is off until a signed-in person turns it on, is kept on
+the runner (sealed in the vault, or in memory when there is none) and can be pinned off with
+`GITHUB_WRITE=0`. Turning it on or off, and every pull request opened or refused, is in the audit
+log. An installation made before the app asked for write access stays read-only on GitHub's side
+until its owner accepts the new permissions.
+
+With the switch on, the runner does one thing: on a person's request in the UI, it pushes the
+files they chose as one commit on a new branch and opens a pull request.
+
+- The push is create-only, so it cannot move an existing branch, and the default branch is
+  refused before anything is sent.
+- Each file is sent back with the id of the content that was shown for review, and a file that
+  changed since is refused.
+- The clone is the agent's to write, `.git` included, and a hook, an `fsmonitor` command or a
+  filter in a repository's configuration runs in whichever process runs git there. The runner
+  therefore never runs git inside the clone for a pull request. It stages the working files into
+  a scratch repository in its own temp folder, which the agent cannot see, and reads only the
+  checked-out branch and commit from the clone's `.git`, as plain files. Links in the working
+  copy are committed as links, never followed, and a clone that has been replaced by a link is
+  refused.
+
+The agent still decides what the files say, and it reads content from targets and repositories
+that may be written to mislead it. The review before the push is the control for that: read the
+diff as you would a stranger's pull request.
 
 ## Verifying a release yourself
 

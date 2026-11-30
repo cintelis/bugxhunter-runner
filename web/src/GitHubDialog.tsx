@@ -2,15 +2,16 @@
  * "github --clone": sign in to the BugXHunter GitHub App (device flow: a
  * short code typed on GitHub, nothing to register), pick one of the
  * repositories the app was installed on and clone it (or fast-forward it)
- * into the workspace, then open it as the project. Read-only by construction:
- * the runner holds the token, the agent gets a working copy with no credentials.
- * See shared/github.d.ts.
+ * into the workspace, then open it as the project. The runner holds the token
+ * and the agent gets a working copy with no credentials. Read-only unless
+ * "Allow pull requests" is switched on here (off by default; the runner keeps
+ * it). See shared/github.d.ts.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "./Dialog";
 import { GitBranchIcon, GitHubIcon } from "./icons";
 import {
-  ago, githubBranches, githubClone, githubConnectPoll, githubConnectStart, githubDisconnect, githubRepos, githubStatus,
+  ago, githubBranches, githubClone, githubConnectPoll, githubConnectStart, githubDisconnect, githubRepos, githubSetWrite, githubStatus,
   type DeviceStart, type GitHubBranch, type GitHubRepo, type GitHubStatus,
 } from "./github";
 
@@ -79,6 +80,16 @@ export function GitHubDialog({ onOpen, onClose }: { onOpen: (dir: string) => voi
     try { await githubDisconnect(); setRepos(null); setSelected(null); await refreshStatus(); } catch (e) { setError((e as Error).message); }
   }
 
+  async function setWrite(enabled: boolean) {
+    setError(null);
+    try {
+      const write = await githubSetWrite(enabled);
+      setStatus((s) => (s ? { ...s, write } : s));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
   // --- repository, branch, clone ---------------------------------------------------
   function pick(repo: GitHubRepo) {
     setSelected(repo); setBranch(repo.defaultBranch); setBranches(null); setError(null); setBusy("branches");
@@ -113,8 +124,8 @@ export function GitHubDialog({ onOpen, onClose }: { onOpen: (dir: string) => voi
 
       {status && !status.connected && !device && (
         <>
-          <p>Clone a repository into the workspace so the agent can review it. <b>Read-only</b>: the app can only read
-            code, it reaches only the repositories you install it on, and nothing in the sandbox can push.</p>
+          <p>Clone a repository into the workspace so the agent can review it. <b>Read-only</b> unless you turn on pull
+            requests after connecting: the app reaches only the repositories you install it on, and nothing in the sandbox can push.</p>
           <div className="perm-actions center">
             <button className="btn primary wide" disabled={busy !== null} onClick={connect}><GitHubIcon size={15} /> {busy === "connect" ? "contacting GitHub…" : "Connect GitHub"}</button>
           </div>
@@ -144,6 +155,28 @@ export function GitHubDialog({ onOpen, onClose }: { onOpen: (dir: string) => voi
             </span>
             <a href={status!.installUrl} target="_blank" rel="noreferrer">choose repositories on GitHub ↗</a>
           </div>
+          <div className="toggle">
+            <div className="tg-label">
+              Allow pull requests
+              <small>
+                {status!.write.locked
+                  ? "Turned off for this runner by its operator (GITHUB_WRITE=0)."
+                  : status!.write.enabled
+                    ? "On: from the changes view you can push the files you choose as a new branch and open a pull request. The agent still cannot push."
+                    : "Off: nothing is written to GitHub. On lets you push reviewed changes as a new branch and open a pull request."}
+              </small>
+            </div>
+            <label className={"switch" + (status!.write.locked ? " disabled" : "")}>
+              <input type="checkbox" aria-label="Allow pull requests" checked={status!.write.enabled} disabled={status!.write.locked} onChange={(e) => setWrite(e.target.checked)} />
+              <span />
+            </label>
+          </div>
+          {status!.write.enabled && (
+            <div className="hint">
+              Needs the app's write permission (Contents and Pull requests) on the repository. If a push is refused, accept the
+              updated permissions under <a href={status!.installUrl} target="_blank" rel="noreferrer">choose repositories on GitHub ↗</a>.
+            </div>
+          )}
           {status!.clones.length > 0 && (
             <>
               <div className="section-title">in the workspace</div>

@@ -75,6 +75,9 @@ services:
       RECON_TRIAGE_MODEL: ${RECON_TRIAGE_MODEL:-}
       RECON_VERIFY_MODEL: ${RECON_VERIFY_MODEL:-}
       RECON_ESCALATE_MODEL: ${RECON_ESCALATE_MODEL:-}
+      # GITHUB_WRITE=0 pins pull requests off: the "Allow pull requests" switch in the UI
+      # (off by default anyway) can then not be turned on.
+      GITHUB_WRITE: ${GITHUB_WRITE:-}
       OPEN_RUNNER_VAULT_FILE: /data/vault.json
       OPEN_RUNNER_VAULT_IDLE_MINUTES: ${OPEN_RUNNER_VAULT_IDLE_MINUTES:-120}
       OPEN_RUNNER_SECRET: ${OPEN_RUNNER_SECRET:-}

@@ -1,5 +1,6 @@
 /**
- * GitHub, read-only.
+ * GitHub: read-only unless pull requests are turned on (the write switch
+ * below, off by default; the pushing itself is in github-pr.ts).
  *
  * The runner signs in to the public "BugXHunter" GitHub App with the device
  * flow (the thing `gh auth login` does): a short code typed at
@@ -11,15 +12,16 @@
  * after eight hours and refresh; the pair is kept in the vault (item
  * GITHUB_OAUTH), or in memory until restart when there is no vault yet.
  *
- * The token does two things: lists the repositories it reaches, and clones or
- * fast-forwards them into the workspace. Nothing here pushes, writes or reads
- * anything else.
+ * The token lists the repositories it reaches and clones or fast-forwards them
+ * into the workspace. Nothing in this file pushes or writes. With the write
+ * switch on, github-pr.ts also pushes one new branch and opens a pull request
+ * for it, when a person asks for that in the UI.
  *
  * The token is passed to git through an environment-scoped config entry
  * (GIT_CONFIG_*), so it is in neither the command line nor the clone's
  * .git/config: the agent gets a plain working copy with an https origin and no
- * credentials, which is what keeps the integration read-only in the sandbox
- * too.
+ * credentials, so nothing in the sandbox can fetch or push, whatever the
+ * switch says.
  *
  * The API helper's shape follows brainstorm-board's lib/github.ts; the OAuth
  * half was left there on purpose: a self-hosted runner has no app to register.
@@ -29,7 +31,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { CloneRequest, CloneResult, DeviceStart, DevicePoll, GitHubBranch, GitHubClone, GitHubRepo, GitHubStatus } from "../../shared/github.js";
+import type { CloneRequest, CloneResult, DeviceStart, DevicePoll, GitHubBranch, GitHubClone, GitHubRepo, GitHubStatus, GitHubWrite } from "../../shared/github.js";
 import { httpError } from "./errors.js";
 import { CLONE_ROOT, REMOTE_URL } from "./opencode.js";
 import * as vault from "./vault.js";
@@ -72,7 +74,7 @@ export function cloneDir(fullName: string): string {
   return (REMOTE_URL ? path.posix : path).join(CLONE_ROOT, owner, name);
 }
 
-const remoteUrl = (fullName: string) => `${GIT_BASE}/${fullName}.git`;
+export const remoteUrl = (fullName: string) => `${GIT_BASE}/${fullName}.git`;
 
 /** `owner/name` from a clone's origin URL, or null when it is not a GitHub remote. */
 export function parseOriginUrl(url: string): string | null {
@@ -106,20 +108,26 @@ export function gitAuthEnv(token: string): Record<string, string> {
   };
 }
 
-async function git(args: string[], token: string, cwd?: string): Promise<string> {
+/**
+ * Run git. `token` is null for a command that does not talk to GitHub, so the
+ * credential is in the environment of as few processes as possible.
+ */
+export async function git(args: string[], token: string | null, cwd?: string, opts: { env?: Record<string, string>; maxBuffer?: number } = {}): Promise<string> {
+  const verb = args.find((a) => !a.startsWith("-")) ?? args[0];
   try {
     const { stdout } = await execFileP("git", args, {
-      cwd, windowsHide: true, timeout: 15 * 60_000, maxBuffer: 8 * 1024 * 1024,
-      env: { ...process.env, ...gitAuthEnv(token) },
+      cwd, windowsHide: true, timeout: 15 * 60_000, maxBuffer: opts.maxBuffer ?? 8 * 1024 * 1024,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...(token ? gitAuthEnv(token) : {}), ...opts.env },
     });
     return stdout;
   } catch (e) {
     const err = e as { stderr?: string; code?: unknown; message?: string };
     const text = String(err.stderr || err.message || e).split(/\r?\n/).filter((l) => l && !/^(remote: )?Enumerating|^Receiving|^Resolving|^Counting|^Compressing/.test(l)).slice(-4).join(" ");
     if (err.code === "ENOENT") throw httpError(503, "git is not installed on the runner.");
+    if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw httpError(413, `git ${verb} printed more than the runner keeps.`);
     const status = /Authentication failed|could not read Username|403|Repository not found/i.test(text) ? 403 : 502;
     // Belt and braces: the token travels in a header, never in output, but a clone's error is shown in the UI.
-    throw httpError(status, `git ${args[0]} failed: ${text.split(token).join("***")}`);
+    throw httpError(status, `git ${verb} failed: ${token ? text.split(token).join("***") : text}`);
   }
 }
 
@@ -204,6 +212,52 @@ function saveConnection(c: Connection | null): "vault" | "memory" {
 
 export function disconnect(): void {
   saveConnection(null);
+}
+
+// --- the write switch ---------------------------------------------------------------
+
+/** Present in the vault (value "on") while pull requests are allowed. */
+export const WRITE_ITEM = "GITHUB_WRITE";
+/** GITHUB_WRITE=0 in the runner's environment: the operator has pinned the switch off. */
+const WRITE_LOCKED = /^(0|off|false|no)$/i.test((process.env.GITHUB_WRITE ?? "").trim());
+const WRITE_LOCKED_MESSAGE = "Pull requests are turned off for this runner (GITHUB_WRITE=0 in its environment).";
+/** The switch when there is no vault to keep it in: this process only, like the sign-in. */
+let memoryWrite = false;
+
+/**
+ * May the runner push a branch and open a pull request? Off unless a person
+ * turned it on in the UI. It is kept on the runner, beside the sign-in (sealed
+ * in the vault, or in memory until restart when there is no vault), so it is
+ * not a browser setting that another browser or a direct API call could skip.
+ * A locked vault reads as off: the token cannot be used then either.
+ */
+export function writeState(): GitHubWrite {
+  if (WRITE_LOCKED) return { enabled: false, locked: true };
+  const where = connectionStorage();
+  if (where === "memory") return { enabled: memoryWrite, locked: false };
+  if (where === "sealed") return { enabled: false, locked: false };
+  return { enabled: vault.getItem(WRITE_ITEM) === "on", locked: false };
+}
+
+export function setWrite(enabled: unknown): GitHubWrite {
+  if (typeof enabled !== "boolean") throw httpError(400, "enabled must be true or false.");
+  if (WRITE_LOCKED) {
+    if (enabled) throw httpError(403, WRITE_LOCKED_MESSAGE);
+    return writeState();
+  }
+  const where = connectionStorage();
+  if (where === "sealed") throw httpError(503, "The vault is locked. Unlock it (lock icon in the sidebar) and try again.");
+  if (where === "memory") memoryWrite = enabled;
+  else if (enabled) vault.setItem(WRITE_ITEM, "on");
+  else vault.deleteItem(WRITE_ITEM);
+  return writeState();
+}
+
+/** Throws unless pull requests are turned on. Every write goes through this first. */
+export function requireWrite(): void {
+  const w = writeState();
+  if (w.locked) throw httpError(403, WRITE_LOCKED_MESSAGE);
+  if (!w.enabled) throw httpError(403, "Pull requests are turned off. Sidebar → clone from GitHub → Allow pull requests.");
 }
 
 interface TokenResponse {
@@ -301,31 +355,40 @@ async function connectionToken(): Promise<string | null> {
 }
 
 /** The token for this call. */
-async function token(): Promise<string> {
+export async function token(): Promise<string> {
   const c = await connectionToken();
   if (!c) throw httpError(503, NOT_CONNECTED);
   return c;
 }
 
-async function api<T>(tok: string, route: string): Promise<T> {
+/** One REST call. `send` makes it a write (github-pr.ts is the only caller that passes one). */
+export async function api<T>(tok: string, route: string, send?: { method: "POST"; body: unknown }): Promise<T> {
   const r = await fetch(`${API_BASE}${route}`, {
+    ...(send ? { method: send.method, body: JSON.stringify(send.body) } : {}),
     headers: {
       Accept: "application/vnd.github+json",
       Authorization: `Bearer ${tok}`,
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "bugxhunter-runner",
+      ...(send ? { "Content-Type": "application/json" } : {}),
     },
     signal: AbortSignal.timeout(20_000),
   });
   if (r.ok) return (await r.json()) as T;
   let message = `GitHub answered ${r.status}`;
-  try { message = ((await r.json()) as { message?: string }).message ?? message; } catch { /* no body */ }
+  try {
+    const body = (await r.json()) as { message?: string; errors?: ({ message?: string } | string)[] };
+    message = body.message ?? message;
+    // A refused write says why in `errors` ("A pull request already exists for ...").
+    const why = body.errors?.map((x) => (typeof x === "string" ? x : x?.message)).filter(Boolean).join("; ");
+    if (why) message += `: ${why}`;
+  } catch { /* no body */ }
   if (r.status === 401) {
     // Revoked on GitHub's side: drop our copy and say so, rather than "Bad credentials" on every click.
     if (connectionStorage() !== "sealed") saveConnection(null);
     throw httpError(503, `GitHub no longer accepts the connection (${message}). Connect again.`);
   }
-  throw httpError(r.status === 404 || r.status === 403 ? r.status : 502, `GitHub: ${message}`);
+  throw httpError(r.status === 404 || r.status === 403 || r.status === 422 ? r.status : 502, `GitHub: ${message}`);
 }
 
 /**
@@ -348,7 +411,7 @@ export async function status(): Promise<GitHubStatus> {
     connected, sealed: false, login: null, error: null,
     installUrl: `${OAUTH_BASE}/apps/${encodeURIComponent(APP_SLUG)}/installations/new`,
     storage: storage === "sealed" ? null : storage,
-    cloneRoot: CLONE_ROOT, clones: listClones(),
+    cloneRoot: CLONE_ROOT, clones: listClones(), write: writeState(),
   };
   if (storage === "sealed") {
     // The sign-in may be in the vault; say so rather than "not connected".

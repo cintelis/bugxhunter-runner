@@ -42,6 +42,7 @@ import { VERSION } from "./version.js";
 import { apiLimiter, fileLimiter, staticLimiter } from "./ratelimit.js";
 import { createWorkspace, deleteWorkspace, listFiles, listWorkspaces, saveUpload, WORKSPACES_ROOT } from "./workspaces.js";
 import * as github from "./github.js";
+import * as githubPr from "./github-pr.js";
 import { browserEnabled, parseReconHarness, parseWriteRules, scanEnabled, setAnthropicAvailable, commandStages, MSF, originOf } from "./recon.js";
 import {
   EXECUTOR_AGENT, inRunningRecon, parseEnvFidelity, reconState, startRecon, stopRecon, type ReconBackend, ownedApproval } from "./recon-run.js";
@@ -314,7 +315,7 @@ app.delete("/api/vault", (req, res) => {
 });
 
 /** List models (with capabilities + pricing) for the playground's model picker. */
-// --- GitHub, read-only (see shared/github.d.ts) ------------------------------
+// --- GitHub: sign-in, repositories, clone (see shared/github.d.ts) ------------
 app.get("/api/github", async (_req, res) => {
   try { res.json(await github.status()); } catch (e) { sendError(res, e); }
 });
@@ -345,6 +346,30 @@ app.post("/api/github/clone", async (req, res) => {
     res.json(result);
   } catch (e) {
     audit("github.clone.failed", { repo: req.body?.repo, error: String((e as Error).message ?? e) });
+    sendError(res, e);
+  }
+});
+// --- GitHub, pull requests: off unless the write switch is on (server/src/github-pr.ts) ---
+app.put("/api/github/write", (req, res) => {
+  try {
+    const write = github.setWrite(req.body?.enabled);
+    audit(write.enabled ? "github.write.enabled" : "github.write.disabled");
+    res.json(write);
+  } catch (e) { sendError(res, e); }
+});
+/** What a pull request from a clone would contain. Pushes nothing. */
+app.post("/api/github/pr/preview", async (req, res) => {
+  try { res.json(await githubPr.previewPullRequest(req.body?.directory)); } catch (e) { sendError(res, e); }
+});
+/** Push the reviewed files as one commit on a new branch and open the pull request. */
+app.post("/api/github/pr", async (req, res) => {
+  const asked = { directory: req.body?.directory, branch: req.body?.branch, base: req.body?.base, files: Array.isArray(req.body?.files) ? req.body.files.length : 0 };
+  try {
+    const result = await githubPr.openPullRequest(req.body);
+    audit("github.pr.opened", { ...asked, ...result });
+    res.json(result);
+  } catch (e) {
+    audit("github.pr.failed", { ...asked, error: String((e as Error).message ?? e) });
     sendError(res, e);
   }
 });
