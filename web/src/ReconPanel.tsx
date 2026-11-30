@@ -35,6 +35,8 @@ export interface ReconRequest {
   split?: boolean;
   /** The person owns or runs the target: offer Metasploit checks and runs, each one approved. */
   owned?: boolean;
+  /** On top of owned: also offer running exploit modules with a payload (a reverse shell), each one approved. */
+  exploits?: boolean;
   /** Concurrency mode: when more than one target was given, all of them (`scope` is then the first). */
   targets?: string[];
   maxWorkers?: number;
@@ -72,6 +74,7 @@ export function ReconDialog({ onStart, onClose }: { onStart: (r: ReconRequest) =
   const [writes, setWrites] = useState("");
   const [split, setSplit] = useState(false);
   const [owned, setOwned] = useState(false);
+  const [exploits, setExploits] = useState(false);
   const [workers, setWorkers] = useState(3);
   const [totalBudget, setTotalBudget] = useState("");
   const [busy, setBusy] = useState(false);
@@ -162,6 +165,7 @@ export function ReconDialog({ onStart, onClose }: { onStart: (r: ReconRequest) =
         ...(!many && !retest && writes.trim() ? { writes: writes.trim() } : {}),
         ...(single && !retest && split ? { split: true } : {}),
         ...(single && !retest && !split && owned ? { owned: true } : {}),
+        ...(single && !retest && !split && owned && exploits ? { exploits: true } : {}),
       });
       onClose();
     } catch (e) {
@@ -294,11 +298,22 @@ export function ReconDialog({ onStart, onClose }: { onStart: (r: ReconRequest) =
       )}
       {single && !retest && !split && (
         <label className="recon-consent recon-option">
-          <input type="checkbox" checked={owned} onChange={(e) => setOwned(e.target.checked)} />
+          <input type="checkbox" checked={owned} onChange={(e) => { setOwned(e.target.checked); if (!e.target.checked) setExploits(false); }} />
           <span>
-            I own or run this target: offer Metasploit. The agent may then ask to run a module's check, or a module, against
+            I own or run this target: offer Metasploit. The agent may then ask to run a module's check, or a scanner, against
             this target through your own Metasploit. Every one waits for your approval, and none can be aimed anywhere else.
             Not for a bug bounty target or anyone else's system. Needs Metasploit's MCP server set up for this runner.
+          </span>
+        </label>
+      )}
+      {single && !retest && !split && owned && (
+        <label className="recon-consent recon-option" style={{ marginLeft: "1.5rem" }}>
+          <input type="checkbox" checked={exploits} onChange={(e) => setExploits(e.target.checked)} />
+          <span>
+            Also allow exploit modules. The agent may then ask to run an exploit with a payload — if it lands, this opens a
+            session (a reverse shell) from the target to your Metasploit. You still approve each exact command, payload and
+            callback address included, and it only ever hits this target. Turn on Metasploit's own dangerous-actions mode for
+            the test, and off again after. Use only to prove a vulnerability on a system you own.
           </span>
         </label>
       )}
@@ -383,7 +398,7 @@ export function ReconFindings({ recon }: { recon: ReconState }) {
     <div className="recon-findings">
       {loggedIn && <div className="hint recon-from">{loggedIn}</div>}
       {writesNote(recon) && <div className="hint recon-from">{writesNote(recon)}</div>}
-      {recon.owned && <div className="hint recon-from">Owned-target mode: Metasploit checks and runs were offered against this target, each one approved by you.</div>}
+      {recon.owned && <div className="hint recon-from">Owned-target mode: Metasploit checks{recon.exploits ? ", scanner runs and exploit runs (with a payload)" : " and runs"} were offered against this target, each one approved by you.</div>}
       {from && <div className="hint recon-from">{from}</div>}
       {(demonstrated.length > 0 || chaining) && (
         <div className="recon-section">
@@ -425,7 +440,7 @@ function RetestResults({ recon }: { recon: ReconState }) {
     <div className="recon-findings">
       {loggedIn && <div className="hint recon-from">{loggedIn}</div>}
       {writesNote(recon) && <div className="hint recon-from">{writesNote(recon)}</div>}
-      {recon.owned && <div className="hint recon-from">Owned-target mode: Metasploit checks and runs were offered against this target, each one approved by you.</div>}
+      {recon.owned && <div className="hint recon-from">Owned-target mode: Metasploit checks{recon.exploits ? ", scanner runs and exploit runs (with a payload)" : " and runs"} were offered against this target, each one approved by you.</div>}
       <div className="recon-section">
         <div className="perm-title recon-title">Retest · {retestSummary(retests)} · {recon.env.kind}</div>
         {recon.error && <div className="hint danger">{recon.error}</div>}

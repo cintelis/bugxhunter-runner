@@ -96,12 +96,25 @@ them under bash or sh; the cmd.exe cases above are what it found. The allowlist:
     (`grantMsf`). The route sends a check or a run only by taking a grant with the same argv
     (`takeGrant`), once. A request from any other process, session or run finds no grant.
   - **What can be asked.** `check`: `exploit/*` and `auxiliary/scanner/*`. `run`:
-    `auxiliary/scanner/*` only, so no exploit runs and no payload or session exists. Refused
-    by family: server, dos, fuzzers, spoof, sniffer, analyze, fileformat, `*/local/*`,
-    `*/browser/*`, `multi/handler` and the like. Options are a twelve-name allowlist; any
-    other name, a repeated name or a `file:` value is refused with the reason, never dropped.
-    The runner then adds `RHOSTS`, `RPORT`, `SSL` (and `THREADS=1` for a scan) from the run's
-    scope. A check and a scan both answer with a job id and a uuid; `result` reads only uuids of checks and scans this runner started (it read the wrong field until v0.18.3, so no result could be read back).
+    `auxiliary/scanner/*` only — unless the run was started with exploits on (below), when
+    `run exploit/*` is also allowed. Refused by family in either mode: server, dos, fuzzers,
+    spoof, sniffer, analyze, fileformat, `*/local/*`, `*/browser/*`, `multi/handler` and the
+    like. Options are a twelve-name allowlist (plus `PAYLOAD`, `LHOST`, `LPORT`, `LURI` and
+    `ReverseListenerBindPort` on an exploit run with exploits on); any other name, a repeated
+    name or a `file:` value is refused with the reason, never dropped. The runner then adds
+    `RHOSTS`, `RPORT`, `SSL` (and `THREADS=1` for a scan, not for an exploit) from the run's
+    scope. A check and a run both answer with a job id and a uuid; `result` reads only uuids of
+    checks and runs this runner started (it read the wrong field until v0.18.3, so no result
+    could be read back).
+  - **Exploits: an opt-in on top of owned-target mode.** The start dialog's *Also allow exploit
+    modules* (only with *I own or run this target*) sets `exploits` on the run. `parseMsfCommand`
+    takes it as a capability, and the capability travels on the grant (`grantMsf(argv, target,
+    exploits)`): the `/msf/v1/call` route reads the exact command line's grant with `peekGrant`
+    and parses with *its* `exploits`, so an exploit run or a payload option is read only when a
+    grant made in an exploits-on run backs that exact line. A run without exploits on can never
+    back an exploit run, whatever the agent sends. The operator approves the exact command,
+    payload and `LHOST`/`LPORT` included; a landed exploit opens a session the agent is told to
+    report and not drive. Metasploit's own `MSF_MCP_DANGEROUS_ACTIONS=true` is still required.
   - **Where.** Owned-target mode is refused for `localhost`, loopback and bare host names:
     Metasploit resolves the name itself, on its own machine. The runner's own address is
     refused as a scope in any mode.

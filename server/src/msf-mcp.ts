@@ -190,6 +190,13 @@ export type MsfCommand =
 /** Options a check or a run may carry: what a web module needs to find and log in to the application, and nothing that points anywhere. */
 const OPTIONS = new Map<string, string>(["TARGETURI", "TARGET", "ACTION", "USERNAME", "PASSWORD", "HttpUsername", "HttpPassword", "COOKIE", "VERBOSE",
   "HttpClientTimeout", "ConnectTimeout", "UserAgent"].map((n) => [n.toLowerCase(), n]));
+/**
+ * The extra options an exploit run may carry when the operator has turned exploits on for an
+ * owned target: the payload and the address it calls back to. These do point somewhere — at the
+ * operator's own listener — so they are offered only with `exploits`, and only on a command line
+ * the operator approved word for word (payload and callback included).
+ */
+const EXPLOIT_OPTIONS = new Map<string, string>(["PAYLOAD", "LHOST", "LPORT", "LURI", "ReverseListenerBindPort"].map((n) => [n.toLowerCase(), n]));
 /** Module families that listen, flood, spoof, need a session or write files: never offered. */
 const NEVER = /^(?:server|dos|fuzzers|spoof|sniffer|bnat|client|voip|vsploit|analyze|fileformat|crawler|parser|pdf|docx)\/|(?:^|\/)(?:local|browser|fileformat)\/|^multi\/handler$/;
 
@@ -199,7 +206,8 @@ const refuse = (why: string): { ok: false; why: string } => ({ ok: false, why })
  * Read the command line the agent ran (the words after `bxh-msf`) as a request. The runner
  * does this itself, from the same words the gate and the person saw.
  */
-export function parseMsfCommand(argv: unknown): { ok: true; cmd: MsfCommand } | { ok: false; why: string } {
+export function parseMsfCommand(argv: unknown, opts: { exploits?: boolean } = {}): { ok: true; cmd: MsfCommand } | { ok: false; why: string } {
+  const exploits = opts.exploits === true;
   if (!Array.isArray(argv) || argv.length < 2 || argv.length > 40 || argv.some((a) => typeof a !== "string" || a.length > 2000)) return refuse("not a bxh-msf command line");
   const [verb, ...rest] = argv as string[];
   if (verb === "search") {
@@ -221,16 +229,24 @@ export function parseMsfCommand(argv: unknown): { ok: true; cmd: MsfCommand } | 
     return { ok: true, cmd: { kind: "read", tool: "msf_module_info", args: { type, name: module } } };
   }
   if (NEVER.test(module)) return refuse(`${module} is in a family of modules that is not offered (it listens, floods, spoofs, needs a session or writes files)`);
-  if (verb === "run" && !(type === "auxiliary" && module.startsWith("scanner/"))) {
-    return refuse("only a scanner (auxiliary scanner/…) can be run: for an exploit, ask for its check, which tests without exploiting");
+  // A run names a scanner, unless the operator has turned exploits on for this owned target: then
+  // `run exploit/…` runs the exploit itself. A check still names an exploit or a scanner.
+  const exploitRun = verb === "run" && type === "exploit";
+  if (verb === "run" && type === "auxiliary" && !module.startsWith("scanner/")) {
+    return refuse("of the auxiliary modules, only scanners (scanner/…) can be run");
+  }
+  if (exploitRun && !exploits) {
+    return refuse("only a scanner (auxiliary scanner/…) can be run: for an exploit, ask for its check, which tests without exploiting. Running the exploit itself is offered only when the operator turned exploits on for this owned target");
   }
   if (verb === "check" && type === "auxiliary" && !module.startsWith("scanner/")) return refuse("of the auxiliary modules, only scanners (scanner/…) are offered");
+  // The payload options are offered only on an exploit run with exploits on; a check never carries them.
+  const allowed = exploitRun ? new Map([...OPTIONS, ...EXPLOIT_OPTIONS]) : OPTIONS;
   const options: Record<string, string> = Object.create(null);
   for (const pair of pairs) {
     const eq = pair.indexOf("=");
     if (eq <= 0) return refuse(`options are NAME=value: ${pair.slice(0, 60)}`);
-    const name = OPTIONS.get(pair.slice(0, eq).toLowerCase()), value = pair.slice(eq + 1);
-    if (!name) return refuse(`the option ${pair.slice(0, eq).slice(0, 60)} is not offered. The runner sets the target; a module may be given: ${[...OPTIONS.values()].join(", ")}`);
+    const name = allowed.get(pair.slice(0, eq).toLowerCase()), value = pair.slice(eq + 1);
+    if (!name) return refuse(`the option ${pair.slice(0, eq).slice(0, 60)} is not offered. The runner sets the target; a module may be given: ${[...allowed.values()].join(", ")}`);
     if (name in options) return refuse(`${name} is given twice`);
     // Metasploit reads `file:/path` in a text option from its own disk.
     if (value.length > 1000 || /^\s*file:/i.test(value) || /[\u0000-\u001f]/.test(value)) return refuse(`the value of ${name} is not a plain value`);
@@ -241,7 +257,9 @@ export function parseMsfCommand(argv: unknown): { ok: true; cmd: MsfCommand } | 
 
 /** The arguments Metasploit gets for a check or a run: the person's options, and the target from the run. */
 export function targetArgs(cmd: Extract<MsfCommand, { kind: "target" }>, target: OwnedTarget): Record<string, unknown> {
-  return { type: cmd.type, name: cmd.module, options: { ...cmd.options, RHOSTS: target.host, RPORT: Number(target.port), SSL: target.ssl, ...(cmd.tool === "msf_module_execute" ? { THREADS: 1 } : {}) } };
+  // THREADS is a scanner option; an exploit run does not take it.
+  const scannerRun = cmd.tool === "msf_module_execute" && cmd.type === "auxiliary";
+  return { type: cmd.type, name: cmd.module, options: { ...cmd.options, RHOSTS: target.host, RPORT: Number(target.port), SSL: target.ssl, ...(scannerRun ? { THREADS: 1 } : {}) } };
 }
 
 /**
@@ -262,21 +280,35 @@ export function ownedHostRefusal(host: string | undefined): string | undefined {
 /* ─────────────── grants: an approval, for one command, once ─────────────── */
 
 const GRANT_TTL_MS = 5 * 60_000;
-interface Grant { key: string; target: OwnedTarget; expiresAt: number }
-const grants: Grant[] = [];
+/** A grant carries, besides the target, whether the run it was made in had exploits turned on. */
+export interface Grant { target: OwnedTarget; exploits: boolean }
+interface GrantEntry extends Grant { key: string; expiresAt: number }
+const grants: GrantEntry[] = [];
 const keyOf = (argv: readonly string[]) => argv.join("\u0000");
 
-/** A person approved this exact `bxh-msf check|run …` command line in an owned-target run. */
-export function grantMsf(argv: readonly string[], target: OwnedTarget, now = Date.now()): void {
+/**
+ * A person approved this exact `bxh-msf check|run …` command line in an owned-target run.
+ * `exploits` is that run's exploit setting: a grant made in a run without exploits on can never
+ * carry an exploit run, so `takeGrant` would reject one even if it reached here.
+ */
+export function grantMsf(argv: readonly string[], target: OwnedTarget, exploits = false, now = Date.now()): void {
   for (let i = grants.length - 1; i >= 0; i--) if (grants[i].expiresAt <= now) grants.splice(i, 1);
   if (grants.length >= 50) grants.shift();
-  grants.push({ key: keyOf(argv), target: { ...target, host: target.host.replace(/^\[|\]$/g, "") }, expiresAt: now + GRANT_TTL_MS });
+  grants.push({ key: keyOf(argv), target: { ...target, host: target.host.replace(/^\[|\]$/g, "") }, exploits, expiresAt: now + GRANT_TTL_MS });
+}
+
+/** The grant for this command line, if one has not expired, without using it up. */
+export function peekGrant(argv: readonly string[], now = Date.now()): Grant | undefined {
+  const g = grants.find((g) => g.key === keyOf(argv) && g.expiresAt > now);
+  return g ? { target: g.target, exploits: g.exploits } : undefined;
 }
 
 /** Use up the grant for this command line, if there is one that has not expired. */
-export function takeGrant(argv: readonly string[], now = Date.now()): OwnedTarget | undefined {
+export function takeGrant(argv: readonly string[], now = Date.now()): Grant | undefined {
   const i = grants.findIndex((g) => g.key === keyOf(argv) && g.expiresAt > now);
-  return i < 0 ? undefined : grants.splice(i, 1)[0].target;
+  if (i < 0) return undefined;
+  const g = grants.splice(i, 1)[0];
+  return { target: g.target, exploits: g.exploits };
 }
 
 /** For tests. */
