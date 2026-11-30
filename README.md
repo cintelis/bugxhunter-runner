@@ -1086,9 +1086,11 @@ The API takes your own areas: `POST /api/agent/recon/batch` with one target and
 
 ### Recon models
 
-`RECON_PROFILE` picks a profile: `recon-open` (SCX models only), `recon-balanced` (GLM executor,
-Claude for triage, verification and escalation) or `recon-quality`. With no Anthropic key the
-default is `recon-open`, otherwise `recon-balanced`. `RECON_EXECUTOR_MODEL`,
+`RECON_PROFILE` picks a profile: `recon-open` (SCX models only), `recon-nvidia` (the same
+open-weight GLM/Nemotron models served on NVIDIA NIM — needs an NVIDIA NIM key, keeps every
+role off Claude), `recon-balanced` (GLM executor, Claude for triage, verification and
+escalation) or `recon-quality`. With no Anthropic key the default is `recon-open`, otherwise
+`recon-balanced` (`recon-nvidia` is opt-in). `RECON_EXECUTOR_MODEL`,
 `RECON_TRIAGE_MODEL`, `RECON_VERIFY_MODEL` and `RECON_ESCALATE_MODEL` (`provider/model`)
 override one role.
 
@@ -1156,7 +1158,7 @@ nobody is there to unlock.
 | `RECON_SCAN` | on | `off` stops a run from starting with the [scanner first pass](#scanner-first-pass) |
 | `RECON_BROWSER` | on | `off` stops a run from being told about [the browser](#the-browser) |
 | `MSF_MCP_URL`, `MSF_MCP_TOKEN` | unset | Your own [Metasploit](#metasploit)'s MCP server and its token. Unset: no Metasploit |
-| `RECON_PROFILE` | `recon-balanced` (`recon-open` without an Anthropic key) | Model profile for [supervised recon](#supervised-recon); `RECON_PROFILES_FILE` adds your own (JSON) |
+| `RECON_PROFILE` | `recon-balanced` (`recon-open` without an Anthropic key) | Model profile for [supervised recon](#supervised-recon): `recon-open`, `recon-nvidia` (NVIDIA NIM, opt-in), `recon-balanced`, `recon-quality`; `RECON_PROFILES_FILE` adds your own (JSON) |
 | `RECON_EXECUTOR_MODEL`, `RECON_TRIAGE_MODEL`, `RECON_VERIFY_MODEL`, `RECON_ESCALATE_MODEL` | from the profile | One recon role's model, as `provider/model` |
 | `RECON_ESCALATE_AFTER` | `2` | Stuck rounds before the executor moves to the escalation model |
 

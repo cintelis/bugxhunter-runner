@@ -9,7 +9,16 @@ describe("profiles", () => {
   it("defaults to recon-balanced and lists the built-ins", () => {
     expect(activeProfileName()).toBe("recon-balanced");
     expect(DEFAULT_PROFILE).toBe("recon-balanced");
-    expect(profileNames()).toEqual(expect.arrayContaining(["recon-open", "recon-balanced", "recon-quality"]));
+    expect(profileNames()).toEqual(expect.arrayContaining(["recon-open", "recon-nvidia", "recon-balanced", "recon-quality"]));
+  });
+  it("recon-nvidia routes every role to NVIDIA NIM and no Anthropic model, selectable by name", () => {
+    const p = BUILTIN_PROFILES["recon-nvidia"];
+    for (const role of ["executor", "triage", "verify", "escalate"] as const) {
+      expect(p.models[role]).toMatch(/^nvidia\//);
+    }
+    process.env.RECON_PROFILE = "recon-nvidia";
+    expect(activeProfileName()).toBe("recon-nvidia");
+    expect(activeProfile().models).toEqual(p.models);
   });
   it("maps each role to the active profile's model", () => {
     const p = BUILTIN_PROFILES[DEFAULT_PROFILE];

@@ -88,11 +88,20 @@ export interface ReconProfile {
 }
 
 /** Built-in profiles, cheap -> capable (authored cheapest-role-first so shedding
- *  and budget fallback pick the cheapest). `scx/*` is open-weight, `anthropic/*`
- *  is Claude. `recon-open` works with no Anthropic key. */
+ *  and budget fallback pick the cheapest). `scx/*` is open-weight on SCX, `nvidia/*`
+ *  is open-weight on NVIDIA NIM, `anthropic/*` is Claude. `recon-open` and
+ *  `recon-nvidia` work with no Anthropic key (opt in to the latter with
+ *  RECON_PROFILE=recon-nvidia; it needs an NVIDIA NIM key). */
 export const BUILTIN_PROFILES: Record<string, ReconProfile> = {
   "recon-open": {
     models: { executor: "scx/GLM-5.3", triage: "scx/GLM-5.3-Flash", verify: "scx/GLM-5.3", escalate: "scx/GLM-5.3" },
+    harness: {
+      executor: { tools: "core", maxRounds: 80, budgetTokens: 3_000_000 },
+      triage: { tools: "core" }, verify: { tools: "core" }, escalate: { tools: "core" },
+    },
+  },
+  "recon-nvidia": {
+    models: { executor: "nvidia/z-ai/glm-5.3", triage: "nvidia/z-ai/glm-5.3-flash", verify: "nvidia/z-ai/glm-5.3", escalate: "nvidia/nvidia/nemotron-3-ultra-550b-a55b" },
     harness: {
       executor: { tools: "core", maxRounds: 80, budgetTokens: 3_000_000 },
       triage: { tools: "core" }, verify: { tools: "core" }, escalate: { tools: "core" },
