@@ -686,7 +686,7 @@ export function AgentPanel({
         />
       </div>
 
-      {diff !== null && <DiffModal diff={diff} onClose={() => setDiff(null)} />}
+      {diff !== null && <DiffModal diff={diff} directory={directory} onClose={() => setDiff(null)} />}
       {showRecon && <ReconDialog onStart={startRecon} onClose={() => setShowRecon(false)} />}
     </main>
   );

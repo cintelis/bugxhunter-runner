@@ -719,6 +719,17 @@ select {
 .gh-meta { display: inline-flex; align-items: center; gap: 4px; font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
 .gh-clone { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; }
 .gh-clone select { min-width: 0; }
+/* Pull request dialog (github --pull-request) */
+.modal-actions { display: inline-flex; align-items: center; gap: 10px; }
+.pr-files { display: flex; flex-direction: column; gap: 6px; max-height: 40vh; overflow: auto; }
+.pr-files .file-diff { flex: none; }
+.pr-files .file-diff.left-out { opacity: 0.5; }
+.pr-file-head { cursor: default; }
+.pr-file-head input { accent-color: var(--green); flex: none; }
+.pr-file-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; background: none; border: none; padding: 0; cursor: pointer; text-align: left; }
+.pr-file-name .mono { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-no-patch { margin: 0; padding: 8px 12px; }
+.vault-dialog label.check { font-family: var(--sans); font-size: 13px; text-transform: none; letter-spacing: 0; color: var(--text); }
 .vault-items { display: flex; flex-direction: column; gap: 6px; }
 .vault-item { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; border: 1px solid var(--border); border-radius: var(--radius); font-family: var(--mono); font-size: 12px; }
 .vault-item .name { flex: 1; }

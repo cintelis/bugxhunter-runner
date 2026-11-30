@@ -65,6 +65,8 @@ them needs tests for the new behaviour and for what must still be refused:
 - the vault, sign-in and anything sealed with the vault key (`vault.ts`, `auth.ts`,
   `playground-store.ts`, `recon-memory.ts`, `recon-session.ts`);
 - any route reachable without a sign-in, and anything that writes into a project folder;
+- anything that writes to GitHub (`github-pr.ts`, the write switch in `github.ts`): it must stay
+  off by default, and git must never run inside a clone the agent can write to;
 - the Docker images, the egress filter, and the release and signing scripts.
 
 The reasoning behind recon's rules is in [docs/recon-security.md](docs/recon-security.md). If a

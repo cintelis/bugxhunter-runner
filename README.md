@@ -66,7 +66,7 @@ It has three parts:
   [Docker](#docker-sandboxed-agent--login) · [Key vault](#key-vault)
 - Models: [OpenRouter](#other-models-via-openrouter) · [Amazon Bedrock](#glm-53-on-amazon-bedrock) ·
   [Claude](#claude-via-the-anthropic-api)
-- Testing: [GitHub repositories](#github-repositories-read-only) ·
+- Testing: [GitHub repositories](#github-repositories) ·
   [Security-testing tools](#security-testing-tools-authorised-use-only) ·
   [Supervised recon](#supervised-recon) · [Sigilant](#through-sigilant-governed-runs)
 - Reference: [Configuration](#configuration-environment-variables) · [Releases](#releases) ·
@@ -367,7 +367,7 @@ Things that differ from the OpenAI-style providers:
   passages are sent with the question, not in the system prompt, so they do not reset the cache.
   Changing the system prompt, the tools or JSON mode mid-chat does.
 
-## GitHub repositories (read-only)
+## GitHub repositories
 
 To review a repository, clone it into the workspace from the sidebar (**clone from GitHub** under
 the project folder). The first time, click **Connect GitHub**: a short code appears, you enter it
@@ -375,11 +375,11 @@ at github.com/login/device, and the runner is signed in. Then **Choose repositor
 opens the app's install screen, where you pick which repositories it may read; the list in the
 dialog refreshes when you come back. Nothing to register, no token to paste.
 
-The sign-in is to the public **BugXHunter** GitHub App, which declares only *Contents: read-only*
-and *Metadata: read-only*, so even GitHub will refuse a push with its token. It reaches only the
-repositories you install it on, and you can change that list or revoke the app on GitHub at any
-time. Its tokens expire after eight hours and are refreshed by the runner; the pair is sealed in
-the vault (or, before a vault exists, kept in memory until the runner restarts).
+The sign-in is to the public **BugXHunter** GitHub App. It reaches only the repositories you
+install it on, and you can change that list or revoke the app on GitHub at any time. Its tokens
+expire after eight hours and are refreshed by the runner; the pair is sealed in the vault (or,
+before a vault exists, kept in memory until the runner restarts). The runner only reads with
+them unless you turn on [pull requests](#pull-requests-off-by-default).
 
 A clone lands in `<workspace>/<owner>/<repo>` (Docker: the shared `workspace` volume; locally
 `~/bugxhunter/repos`, or `OPEN_RUNNER_WORKSPACE`) and becomes the project folder. Cloning again
@@ -388,12 +388,44 @@ fast-forwards it and never resets local edits.
 **The runner does the cloning, the agent gets a working copy.** The token is passed to git as a
 process-scoped header, so it is in neither the command line nor the clone's `.git/config`. The
 agent can read, grep and scan the code (gitleaks over the history included) and edit it locally,
-but nothing in the sandbox can fetch, push, open issues or see any other repository. Pushing
-results back is deliberately not built: findings leave through the UI, not through your GitHub
-account.
+but nothing in the sandbox can fetch, push, open issues or see any other repository. Recon
+findings leave through the UI, not through your GitHub account.
 
-A fork that wants its own app registers one (device flow on, *Contents: read-only*, installable
-on any account) and sets `GITHUB_CLIENT_ID` and `GITHUB_APP_SLUG`.
+A fork that wants its own app registers one (device flow on, installable on any account;
+*Contents: read-only*, or *Contents* and *Pull requests: read and write* to offer pull requests)
+and sets `GITHUB_CLIENT_ID` and `GITHUB_APP_SLUG`.
+
+### Pull requests (off by default)
+
+The agent can fix code in a clone; a pull request sends the fix back. Turn on **Allow pull
+requests** in the GitHub dialog (sidebar → **clone from GitHub**). The runner keeps the switch,
+sealed in the vault beside the sign-in (in memory until restart when there is no vault), so it is
+not a browser setting. `GITHUB_WRITE=0` in the runner's environment pins it off.
+
+With it on, the **changes** view of a GitHub clone has a **pull request…** button:
+
+1. The runner compares the working copy with GitHub and lists every file that differs, with its
+   diff. This is the whole working copy, not only the current session's edits.
+2. You untick what should stay behind (scan output, notes), and give a title, a description and
+   a new branch name.
+3. The runner pushes the ticked files as **one commit on a new branch** and opens the pull
+   request (a draft unless you untick that) under your GitHub account.
+
+What it will not do:
+
+- **The agent cannot push.** It has no token and no route to this; only a person at the UI
+  starts a pull request.
+- **Only a new branch.** The push cannot move a branch that exists, and the default branch is
+  refused.
+- **Only what you reviewed.** Each file goes back with the id of the content you were shown; a
+  file that changed since is refused.
+- **Nothing from the clone runs in the runner.** The agent can write anything into the clone,
+  including git hooks and `.git/config`, so the runner never runs git inside it: it stages the
+  files into a scratch repository of its own. The clone itself is left exactly as it was.
+
+The app needs *Contents* and *Pull requests: read and write* on the repository. If you installed
+it before pull requests existed, GitHub asks you (or the organisation's owner) to accept the new
+permissions; until then a push is refused and the dialog says so.
 
 ## Security-testing tools (authorised use only)
 
@@ -1076,6 +1108,7 @@ nobody is there to unlock.
 | `AWS_BEARER_TOKEN_BEDROCK` | the vault, else unset | Bedrock API key in the clear; prefer the vault item of the same name. Wins over AWS credentials |
 | `BEDROCK_BASE_URL` | the region's `bedrock-runtime` endpoint | Bedrock's OpenAI-compatible endpoint (for a VPC endpoint) |
 | `GITHUB_CLIENT_ID` | the BugXHunter app | A fork's own GitHub App (device flow); `GITHUB_APP_SLUG` names its install page |
+| `GITHUB_WRITE` | unset | `0` pins [pull requests](#pull-requests-off-by-default) off: the switch in the UI cannot be turned on |
 | `OPEN_RUNNER_VAULT_FILE` | `~/.config/bugxhunter/vault.json` | The sealed vault (Docker: `/data/vault.json` on the `runner-data` volume) |
 | `OPEN_RUNNER_VAULT_IDLE_MINUTES` | `120` | Auto-lock after this long without a model call or API write; `0` = never |
 | `OPEN_RUNNER_SECRET` | random per start | Signs session cookies; set it to keep sign-ins across restarts |
@@ -1227,6 +1260,7 @@ publisher** on npmjs.com set to this repository and `release.yml`, once; no npm 
 | `server/src/providers.ts`, `anthropic.ts`, `nvidia-health.ts` | Anthropic / NVIDIA / OpenRouter providers (Claude via the official SDK); hides NVIDIA models whose endpoints are retired |
 | `server/src/bedrock.ts` | Amazon Bedrock: which AWS credentials the runner uses (OIDC role, profile, compute role) and the SigV4 signing of each call |
 | `server/src/vault.ts`, `auth.ts` | The key vault (passkey-wrapped, sealed at rest) and sign-in |
+| `server/src/github.ts`, `github-pr.ts` | GitHub: the sign-in, cloning and the write switch; pull requests, staged in a scratch repository so git never runs inside the agent's clone |
 | `server/src/playground-store.ts` | Saved Playground sessions, sealed with the vault key |
 | `server/src/render.ts`, `docker/render-server.py`, `docker/drawio_outline.py` | The render service (diagrams, `.drawio` outlines) and the runner's client for it |
 | `web/src/Canvas.tsx`, `web/src/canvas/` | The threat-model canvas |

@@ -522,7 +522,7 @@ function RunnerSidebar({ runner, status, statusError, onOpen, onForget, sessions
         <div className="project-actions">
           <button className="btn sm gh-open" onClick={() => setWorkspaces(true)} title="Create, open or delete workspaces"><FoldersIcon size={13} /> workspaces</button>
           <button className="btn sm gh-open" onClick={() => setFiles(true)} disabled={!runner.directory} title="Browse, upload and download this project's files"><FolderIcon size={13} /> files</button>
-          <button className="btn sm gh-open" onClick={() => setGithub(true)} title="Clone a repository into the workspace (read-only)"><GitHubIcon size={13} /> clone from GitHub</button>
+          <button className="btn sm gh-open" onClick={() => setGithub(true)} title="Clone a repository into the workspace. Read-only unless you allow pull requests there"><GitHubIcon size={13} /> clone from GitHub</button>
         </div>
         {github && <GitHubDialog onOpen={(dir) => open(dir)} onClose={() => setGithub(false)} />}
         {workspaces && <WorkspacesDialog current={runner.directory} onOpen={(dir) => open(dir)} onDeleted={onForget} onClose={() => setWorkspaces(false)} />}
