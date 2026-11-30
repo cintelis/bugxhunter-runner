@@ -311,6 +311,8 @@ export interface ReconDriverOptions {
   browser?: boolean;
   /** The person owns or runs the target: tell the executor about Metasploit checks through bxh-msf. */
   owned?: boolean;
+  /** On top of owned: the executor may also run exploit modules with a payload (each one approved). */
+  exploits?: boolean;
   /** The agent's shell is a POSIX one: a listed write may then carry a JSON body in single quotes. */
   posixShell?: boolean;
   /** Called after each lookup. */
@@ -459,16 +461,29 @@ export function buildBrowserRule(session?: Pick<ReconSessionUse, "cookieFile" | 
  * Owned-target mode: Metasploit, through bxh-msf. Every check and run waits for the person, and
  * the runner aims each one at this run's target whatever the command says.
  */
-export const OWNED_RULE = [
-  "OWNED TARGET (Metasploit): the person owns or runs this target and has allowed Metasploit against it, one approved command at a time. The command is bxh-msf:",
-  "- bxh-msf search \"cve:2021-44228\" (or a product name) and bxh-msf info exploit multi/http/some_module read Metasploit's own catalogue: they run at once and send nothing to the target.",
-  "- bxh-msf check exploit multi/http/some_module NAME=value … asks the module whether the target is vulnerable without exploiting it. A check that says Vulnerable or Appears is evidence; Safe or Unknown is not proof of safety, and a module without a check says unsupported. Some exploits hand their check to a scanner and say unsupported: then run that scanner instead (its info names it).",
-  "- bxh-msf run auxiliary scanner/http/some_module NAME=value … runs a scanner (some take ACTION=CHECK_… for a check that sends no payload). A check and a run each answer with a job id and a uuid: bxh-msf result <uuid> reads the verdict once the job has finished. Only scanners can be run: no exploit is ever run, so there is no payload and no session, and asking for one is refused.",
-  "Each check and run waits for the person's approval of that exact command line, so write it once, plainly, and ask for one at a time, only where a lookup line or a probe of yours points to it. The runner sets the target, its port and SSL from this run's scope. The only options a module may be given are TARGETURI, TARGET, ACTION, USERNAME, PASSWORD, HttpUsername, HttpPassword, COOKIE, VERBOSE, HttpClientTimeout, ConnectTimeout and UserAgent: any other, RHOSTS and a payload included, is refused and you are told which. Hand what a check or a scan shows to recon-verify with the command and its output.",
-].join("\n");
+export function ownedRule(exploits = false): string {
+  return [
+    "OWNED TARGET (Metasploit): the person owns or runs this target and has allowed Metasploit against it, one approved command at a time. The command is bxh-msf:",
+    "- bxh-msf search \"cve:2021-44228\" (or a product name) and bxh-msf info exploit multi/http/some_module read Metasploit's own catalogue: they run at once and send nothing to the target.",
+    "- bxh-msf check exploit multi/http/some_module NAME=value … asks the module whether the target is vulnerable without exploiting it. A check that says Vulnerable or Appears is evidence; Safe or Unknown is not proof of safety, and a module without a check says unsupported. Some exploits hand their check to a scanner and say unsupported: then run that scanner instead (its info names it).",
+    exploits
+      ? "- bxh-msf run auxiliary scanner/http/some_module NAME=value … runs a scanner (some take ACTION=CHECK_… for a check that sends no payload). A check and a run each answer with a job id and a uuid: bxh-msf result <uuid> reads the verdict once the job has finished."
+      : "- bxh-msf run auxiliary scanner/http/some_module NAME=value … runs a scanner (some take ACTION=CHECK_… for a check that sends no payload). A check and a run each answer with a job id and a uuid: bxh-msf result <uuid> reads the verdict once the job has finished. Only scanners can be run: no exploit is ever run, so there is no payload and no session, and asking for one is refused.",
+    ...(exploits
+      ? [
+          "- EXPLOITS ARE ON for this owned target. bxh-msf run exploit multi/http/some_module PAYLOAD=… LHOST=… LPORT=… runs the exploit itself and, if it lands, opens a session (a reverse shell) from the target to the operator's listener. Do this only to prove a finding a check has already called Vulnerable, one exploit at a time, with the smallest reliable payload (prefer a command-execution or meterpreter payload the operator named; do not guess a callback address — the operator sets LHOST and LPORT, so propose the command and let them fill or confirm them). The operator approves the exact line, payload and callback included. Never aim it anywhere but this run's target; the runner sets the host, port and SSL itself.",
+          "- An exploit run answers with a job id and a uuid; read what it did with bxh-msf result <uuid>. If a session opens, report it and stop — do not drive the shell; hand the proof (the command and its output) to recon-verify.",
+        ]
+      : []),
+    `Each check and run waits for the person's approval of that exact command line, so write it once, plainly, and ask for one at a time, only where a lookup line or a probe of yours points to it. The runner sets the target, its port and SSL from this run's scope. The only options a module may be given are TARGETURI, TARGET, ACTION, USERNAME, PASSWORD, HttpUsername, HttpPassword, COOKIE, VERBOSE, HttpClientTimeout, ConnectTimeout and UserAgent${exploits ? ", and for an exploit run PAYLOAD, LHOST, LPORT, LURI and ReverseListenerBindPort" : ""}: any other${exploits ? "" : ", RHOSTS and a payload included"}, is refused and you are told which. Hand what a check or a scan shows to recon-verify with the command and its output.`,
+  ].join("\n");
+}
+
+/** The scanner-only owned rule (exploits off). */
+export const OWNED_RULE = ownedRule(false);
 
 /** Build the executor's seed prompt: scope fence + env-fidelity gate + objective. */
-export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "scope" | "env" | "prior" | "session" | "lookupVulns" | "scan" | "writes" | "browser" | "posixShell" | "owned">): string {
+export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "scope" | "env" | "prior" | "session" | "lookupVulns" | "scan" | "writes" | "browser" | "posixShell" | "owned" | "exploits">): string {
   const { objective, scope, env, prior, session } = opts;
   const nonProd = env.nonProdSettings?.length ? ` Known non-production settings: ${env.nonProdSettings.join(", ")}.` : "";
   return [
@@ -478,7 +493,7 @@ export function buildReconKickoff(opts: Pick<ReconDriverOptions, "objective" | "
     ...(opts.lookupVulns ? [COMPONENT_RULE] : []),
     ...(opts.scan && buildScanRule(scope) ? [buildScanRule(scope)] : []),
     ...(opts.browser ? [buildBrowserRule(session)] : []),
-    ...(opts.owned ? [OWNED_RULE] : []),
+    ...(opts.owned ? [ownedRule(opts.exploits)] : []),
     LEAD_RULE,
     ...(session && (session.cookieFile || session.headerFile) ? [buildSessionBlock(session)] : []),
     ...(opts.writes?.length ? [buildWritesBlock(opts.writes, opts.posixShell)] : []),

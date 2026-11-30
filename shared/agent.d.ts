@@ -293,6 +293,8 @@ export interface ReconState {
    * and runs against it, each one waiting for the person's approval.
    */
   owned?: boolean;
+  /** On top of owned: the operator also allowed running exploit modules with a payload (a reverse shell), each one approved. */
+  exploits?: boolean;
   /** The run's write allowlist as typed ("POST /cart/check", "PUT /api/profile/*"): state-changing requests the gate answers without a person. */
   writes?: string[];
   /** What earlier runs on this target had verified, when the run started from it. */

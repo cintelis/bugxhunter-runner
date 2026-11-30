@@ -26,7 +26,7 @@ import type { PendingRequests, ReconBatchApproval, ReconState, SessionSummary, S
 import { mountAuth, authRequired, issueSession } from "./auth.js";
 import { permissionGone } from "./errors.js";
 import { cveLookupEnabled, lookupKnownVulns } from "./recon-cve.js";
-import { grantMsf, msfClient, msfConfig, noteStarted, ownedHostRefusal, parseMsfCommand, startedHere, takeGrant, targetArgs } from "./msf-mcp.js";
+import { grantMsf, msfClient, msfConfig, noteStarted, ownedHostRefusal, parseMsfCommand, peekGrant, startedHere, takeGrant, targetArgs } from "./msf-mcp.js";
 import { audit, followOpencode, LOG_DIR } from "./audit.js";
 import { saveAttachments, type Attachment } from "./attachments.js";
 import * as vault from "./vault.js";
@@ -120,9 +120,13 @@ app.post("/msf/v1/call", express.json({ limit: "64kb" }), async (req, res) => {
   const client = msfClient();
   if (!client) return res.status(503).json({ error: { message: "Metasploit is not set up for this runner (MSF_MCP_URL and MSF_MCP_TOKEN)." } });
   const argv = (req.body as { argv?: unknown } | undefined)?.argv;
-  const parsed = parseMsfCommand(argv);
   const said = Array.isArray(argv) ? argv.map((a) => String(a).slice(0, 200)).slice(0, 20) : [];
   const no = (status: number, why: string) => { audit("msf.refused", { argv: said, why }); res.status(status).json({ error: { message: why } }); };
+  // Whether an exploit run is allowed is a property of the approval, not of the agent: parse with
+  // the capability the operator's grant carries, so a payload or an exploit run is read only when
+  // a grant made in an exploits-on run backs this exact command line.
+  const grant = Array.isArray(argv) ? peekGrant(argv as string[]) : undefined;
+  const parsed = parseMsfCommand(argv, { exploits: grant?.exploits === true });
   if (!parsed.ok) return no(400, parsed.why);
   const cmd = parsed.cmd;
   const tool: string = cmd.tool;
@@ -131,9 +135,9 @@ app.post("/msf/v1/call", express.json({ limit: "64kb" }), async (req, res) => {
     if (cmd.tool === "msf_module_results" && !startedHere(cmd.args.uuid)) return no(403, "that is not the id of a run started through this runner");
     args = cmd.args;
   } else {
-    const target = takeGrant(argv as string[]);
-    if (!target) return no(403, "a module check or run needs a person's approval of this exact command, in a run started in owned-target mode. Run it as a command and wait for the approval");
-    args = targetArgs(cmd, target);
+    const taken = takeGrant(argv as string[]);
+    if (!taken) return no(403, "a module check or run needs a person's approval of this exact command, in a run started in owned-target mode. Run it as a command and wait for the approval");
+    args = targetArgs(cmd, taken.target);
   }
   audit("msf.call", { tool, args });
   try {
@@ -841,8 +845,10 @@ app.post("/api/agent/permission", async (req, res) => {
       const waiting = ownedApproval(sessionID, permissionID);
       const stages = waiting ? commandStages(waiting.command) : null;
       if (waiting && stages?.length === 1 && stages[0][0] === MSF && (stages[0][1] === "check" || stages[0][1] === "run")) {
-        grantMsf(stages[0].slice(1), waiting.target);
-        audit("msf.granted", { session: sessionID, argv: stages[0].slice(1).map((a) => a.slice(0, 200)) });
+        // The grant carries the run's exploit setting: a run without exploits on cannot back an
+        // exploit run, so one approved there is refused when the command reaches /msf.
+        grantMsf(stages[0].slice(1), waiting.target, waiting.exploits);
+        audit("msf.granted", { session: sessionID, exploits: waiting.exploits, argv: stages[0].slice(1).map((a) => a.slice(0, 200)) });
       }
     }
     const r = await client.postSessionIdPermissionsPermissionId({
@@ -900,7 +906,7 @@ app.post("/api/agent/recon", async (req, res) => {
     const b = (req.body ?? {}) as {
       sessionID?: string; directory?: string; scope?: string; objective?: string; env?: unknown;
       authorised?: boolean; maxRounds?: number; budgetTokens?: number; chainPass?: unknown; useMemory?: boolean; useSession?: boolean; mode?: string;
-      writes?: unknown; owned?: boolean;
+      writes?: unknown; owned?: boolean; exploits?: boolean;
     };
     if (!b.sessionID) return res.status(400).json({ error: { message: "sessionID required" } });
     if (b.authorised !== true) return res.status(400).json({ error: { message: "Confirm that you are authorised to test this target." } });
@@ -926,6 +932,8 @@ interface ReconLaunch {
   writes?: unknown;
   /** The person owns or runs the target: offer Metasploit checks and runs (each one approved). */
   owned?: boolean;
+  /** On top of owned: also offer running exploit modules with a payload (a reverse shell), each one approved. */
+  exploits?: boolean;
 }
 
 /**
@@ -944,8 +952,10 @@ async function launchRecon(directory: string, sessionID: string, b: ReconLaunch,
   if (writes.bad.length) throw httpError(400, `Not a write rule: "${writes.bad[0]}". Write one a line as a method and a path, for example "POST /cart/check" or "PUT /api/profile/*".`);
   if (writes.rules.length && retest) throw httpError(400, "A retest sends only what earlier runs sent: leave the write allowlist empty.");
   const owned = b.owned === true;
+  const exploits = owned && b.exploits === true;
   if (owned && retest) throw httpError(400, "A retest re-checks what earlier runs found: owned-target mode is for a run that explores.");
   if (owned && !msfConfig()) throw httpError(400, "Owned-target mode offers Metasploit, which is not set up for this runner (MSF_MCP_URL and MSF_MCP_TOKEN in its environment).");
+  if (b.exploits === true && !owned) throw httpError(400, "Running exploit modules is offered only on top of owned-target mode: tick \"I own or run this target\" as well.");
   // The runner itself is never a target: with a write rule, a run aimed at it could post to its own routes.
   if (originOf(scope).host === "runner" || (originOf(scope).port === String(PORT) && /^(localhost|127\.0\.0\.1|host\.docker\.internal)$/.test(originOf(scope).host ?? ""))) {
     throw httpError(400, "That is this runner's own address. Give the target you want tested.");
@@ -958,6 +968,7 @@ async function launchRecon(directory: string, sessionID: string, b: ReconLaunch,
     writes: writes.rules,
     browser: browserEnabled(),
     owned,
+    exploits,
     // Known to be a POSIX shell only for the agent container: a remote agent (the Docker one) whose project
     // folder is a POSIX path. A local agent runs in this machine's own shell, which is not ours to know.
     posixShell: Boolean(REMOTE_URL) && directory.startsWith("/"),

@@ -822,9 +822,10 @@ What holds whatever the agent writes:
   then hands the runner the words it was run with, and the runner sends a module to
   Metasploit only when they match an approval that has not been used. Nothing else in the
   agent's container can start a module, with or without the proxy token.
-- **No exploit is ever run.** A `check` may name an exploit or a scanner. A `run` may name a
-  scanner only. So there is no payload, no callback and no session. Modules that listen,
-  flood, spoof, need a session or write files are refused by family.
+- **By default no exploit is ever run.** A `check` may name an exploit or a scanner. A `run`
+  may name a scanner only. So there is no payload, no callback and no session (but see *Allow
+  exploit modules* below). Modules that listen, flood, spoof, need a session or write files
+  are refused by family in either mode.
 - **The target is the run's own.** The runner adds the host, port and SSL from the run's scope.
 - **Options are a short list, and the rest are refused, not dropped:** `TARGETURI`, `TARGET`,
   `ACTION`, `USERNAME`, `PASSWORD`, `HttpUsername`, `HttpPassword`, `COOKIE`, `VERBOSE`,
@@ -834,6 +835,33 @@ What holds whatever the agent writes:
   it from its own disk.
 - **Not `localhost`.** Metasploit runs somewhere else and reads the target's name for itself,
   so a run at `localhost`, a loopback address or a bare name cannot be started in this mode.
+
+**Allow exploit modules (opt-in on top of owned-target mode).** The start dialog has a second
+checkbox, under *I own or run this target*, that only appears when the first is ticked: *Also
+allow exploit modules*. With it on, the executor may also ask to run the exploit itself:
+
+| Command | What it does | Who approves |
+|---|---|---|
+| `bxh-msf run exploit <module> PAYLOAD=… LHOST=… LPORT=… [NAME=value …]` | runs the exploit; if it lands, opens a session (a reverse shell) from the target to your Metasploit's listener | you, each time |
+
+The same controls hold, with these differences:
+
+- **The payload and callback are in the command line you approve.** With exploits on, the
+  option list also accepts `PAYLOAD`, `LHOST`, `LPORT`, `LURI` and `ReverseListenerBindPort`,
+  and only on a `run exploit`; a `check` still carries none of them. You see and approve the
+  exact payload and callback address before anything is sent.
+- **The capability rides on the approval, not the agent.** The grant your approval creates
+  records that this run allows exploits. A command approved in a run *without* exploits on can
+  never carry an exploit run — the runner refuses it even if it reaches Metasploit with the
+  proxy token.
+- **The agent proposes, you set the callback.** The executor is told to use this only to prove
+  a finding a `check` already called *Vulnerable*, one exploit at a time, and to leave `LHOST`
+  and `LPORT` for you to fill or confirm — a reverse shell needs an address the target can
+  reach that routes back to your Metasploit, and a port you have published. If a session
+  opens, the agent reports it and stops; it does not drive the shell.
+- **Still only this target, still your own system.** The runner pins the host from the run's
+  scope, `localhost` is still refused, and this is for a system you own — never a bug bounty
+  target or anyone else's.
 
 Metasploit has its own switch on top: its server refuses checks and runs unless it was
 started with `MSF_MCP_DANGEROUS_ACTIONS=true`. Turn that on for a test of a target you own

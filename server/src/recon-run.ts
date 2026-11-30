@@ -365,6 +365,8 @@ export interface ReconStart {
   posixShell?: boolean;
   /** The person owns or runs the target: Metasploit checks and runs are offered, each approved by the person. */
   owned?: boolean;
+  /** On top of owned: the operator also allows running exploit modules with a payload (a reverse shell), each approved. */
+  exploits?: boolean;
   /** Keeps the finished run for later ones, and says whether it could. */
   remember?: (state: ReconState) => ReconState["kept"];
 }
@@ -396,13 +398,13 @@ export function reconState(sessionID: string): ReconState | null {
  * owned-target run, this is the command it is for and that run's target: what a Metasploit
  * grant is made from. Undefined for any other session or permission.
  */
-export function ownedApproval(sessionID: string, permissionID: string): { command: string; target: { host: string; port: string; ssl: boolean } } | undefined {
+export function ownedApproval(sessionID: string, permissionID: string): { command: string; target: { host: string; port: string; ssl: boolean }; exploits: boolean } | undefined {
   for (const run of runs.values()) {
     if (run.state.status !== "running" || !run.state.owned || !run.runner.owns(sessionID)) continue;
     const command = run.runner.askedCommand(permissionID);
     const o = originOf(run.state.scope);
     if (!command || !o.host) return undefined;
-    return { command, target: { host: o.host, port: o.port ?? "80", ssl: o.scheme ? o.scheme === "https" : o.port === "443" } };
+    return { command, target: { host: o.host, port: o.port ?? "80", ssl: o.scheme ? o.scheme === "https" : o.port === "443" }, exploits: run.state.exploits === true };
   }
   return undefined;
 }
@@ -454,6 +456,7 @@ export async function startRecon(o: ReconStart): Promise<ReconState> {
     ...(o.session ? { session: { capturedAt: o.session.capturedAt, cookies: o.session.cookies, authorization: o.session.authorization, ...(o.session.headers?.length ? { headers: o.session.headers } : {}), ...(o.session.second ? { second: { capturedAt: o.session.second.capturedAt, cookies: o.session.second.cookies, authorization: o.session.second.authorization } } : {}) } } : {}),
     ...(o.writes?.length ? { writes: o.writes.map(writeRuleText) } : {}),
     ...(o.owned ? { owned: true } : {}),
+    ...(o.owned && o.exploits ? { exploits: true } : {}),
     ...(o.prior ? { memory: { runs: o.prior.runs, findings: o.prior.findings.length, paths: o.prior.paths.length, lastRun: o.prior.lastRun } } : {}),
   };
   const run: Run = { state, runner };
@@ -489,7 +492,7 @@ export async function startRecon(o: ReconStart): Promise<ReconState> {
   };
   // A path recorded during the main loop: shown at once, and the run stays in its main phase.
   const onChains = (chains: readonly ReconChain[]) => { state.chains = [...chains]; };
-  void driveRecon({ objective, scope, env: o.env, runner: seam, harness, rateLimited: () => runner.rateLimited(), onChainPass, onChains, prior: o.prior, session: o.session, retest: o.retest, onRetest, onLeads, onKnown, lookupVulns: o.retest?.length ? undefined : o.lookupVulns, scan: o.retest?.length ? false : o.scan, writes: o.writes, browser: o.browser, posixShell: o.posixShell, owned: o.owned })
+  void driveRecon({ objective, scope, env: o.env, runner: seam, harness, rateLimited: () => runner.rateLimited(), onChainPass, onChains, prior: o.prior, session: o.session, retest: o.retest, onRetest, onLeads, onKnown, lookupVulns: o.retest?.length ? undefined : o.lookupVulns, scan: o.retest?.length ? false : o.scan, writes: o.writes, browser: o.browser, posixShell: o.posixShell, owned: o.owned, exploits: o.owned && o.exploits })
     .then((result) => {
       snapshot(run); // last live numbers before the status flips
       state.status = "finished";

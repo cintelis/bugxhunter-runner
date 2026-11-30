@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import http from "node:http";
-import { MsfClient, clearGrants, grantMsf, modulesForCves, msfConfig, noteStarted, ownedHostRefusal, parseMsfCommand, readMcpBody, readModules, startedHere, takeGrant, targetArgs, toolResult } from "./msf-mcp.js";
+import { MsfClient, clearGrants, grantMsf, modulesForCves, msfConfig, noteStarted, ownedHostRefusal, parseMsfCommand, peekGrant, readMcpBody, readModules, startedHere, takeGrant, targetArgs, toolResult } from "./msf-mcp.js";
 import { lookupKnownVulns } from "./recon-cve.js";
 import { exploitNote } from "./recon-exploits.js";
 import { classifyCommand } from "./recon.js";
@@ -135,8 +135,8 @@ describe("what the agent may ask Metasploit for (after an independent review)", 
   it("a check may name an exploit or a scanner; a run may name a scanner only", () => {
     expect(parse("check", "exploit", "multi/http/apache_normalize_path_rce", "TARGETURI=/cgi-bin")).toEqual({ ok: true, cmd: { kind: "target", tool: "msf_module_check", type: "exploit", module: "multi/http/apache_normalize_path_rce", options: { TARGETURI: "/cgi-bin" } } });
     expect(parse("run", "auxiliary", "scanner/http/http_version").ok).toBe(true);
-    expect(why("run", "exploit", "multi/http/apache_normalize_path_rce")).toContain("only a scanner");          // no exploit is ever run
-    expect(why("run", "auxiliary", "admin/http/tomcat_administration")).toContain("only a scanner");
+    expect(why("run", "exploit", "multi/http/apache_normalize_path_rce")).toContain("only a scanner");          // exploits off: no exploit is run
+    expect(why("run", "auxiliary", "admin/http/tomcat_administration")).toContain("only scanners");
     expect(why("check", "auxiliary", "gather/search_email_collector")).toContain("only scanners");               // a module that ignores the target
     for (const m of ["server/capture/http_ntlm", "dos/http/slowloris", "spoof/dns/bailiwicked_domain", "fuzzers/http/http_form_field", "analyze/crack_linux"]) expect(why("check", "auxiliary", m), m).toContain("not offered");
     for (const m of ["multi/handler", "linux/local/sudo_baron_samedit", "windows/browser/ms10_002_aurora", "windows/fileformat/adobe_pdf_embedded_exe"]) expect(why("check", "exploit", m), m).toContain("not offered");
@@ -172,12 +172,12 @@ describe("what the agent may ask Metasploit for (after an independent review)", 
     const T = { host: "[2001:db8::7]", port: "8443", ssl: true };
     const argv = ["check", "exploit", "multi/http/x", "TARGETURI=/app"];
     expect(takeGrant(argv)).toBeUndefined();                                         // nothing was approved: the proxy token alone starts nothing
-    grantMsf(argv, T, 1_000);
+    grantMsf(argv, T, false, 1_000);
     expect(takeGrant(["check", "exploit", "multi/http/x", "TARGETURI=/other"], 2_000)).toBeUndefined();   // another command line
     expect(takeGrant(["check", "exploit", "multi/http/x"], 2_000)).toBeUndefined();
-    expect(takeGrant(argv, 2_000)).toEqual({ host: "2001:db8::7", port: "8443", ssl: true });               // brackets off for Metasploit
+    expect(takeGrant(argv, 2_000)).toEqual({ target: { host: "2001:db8::7", port: "8443", ssl: true }, exploits: false });   // brackets off for Metasploit
     expect(takeGrant(argv, 2_000)).toBeUndefined();                                                         // once
-    grantMsf(argv, T, 1_000);
+    grantMsf(argv, T, false, 1_000);
     expect(takeGrant(argv, 1_000 + 5 * 60_000)).toBeUndefined();                                            // expired
     noteStarted({ uuid: "0123456789abcdef01234567" });
     expect(startedHere("0123456789abcdef01234567")).toBe(true);
@@ -213,6 +213,66 @@ describe("the agent's command and the gate", () => {
     const k = buildReconKickoff({ objective: "o", scope: "https://app.staging.example.com:8443", env, owned: true });
     expect(k).toContain("OWNED TARGET (Metasploit)");
     expect(k).toContain("Only scanners can be run");
+    expect(k).not.toContain("EXPLOITS ARE ON");
     expect(buildReconKickoff({ objective: "o", scope: "https://app.staging.example.com:8443", env })).not.toContain("bxh-msf");
+  });
+
+  it("tells the executor exploits are on only when the operator turned them on", () => {
+    const env = { kind: "staging" as const, divergences: "none" };
+    const on = buildReconKickoff({ objective: "o", scope: "https://app.staging.example.com:8443", env, owned: true, exploits: true });
+    expect(on).toContain("EXPLOITS ARE ON");
+    expect(on).toContain("reverse shell");
+    expect(on).toContain("the operator sets LHOST and LPORT");
+    expect(on).not.toContain("no exploit is ever run");          // the scanner-only caveat is gone when exploits are on
+    expect(on).toContain("PAYLOAD, LHOST, LPORT");
+  });
+});
+
+describe("running an exploit, only when the operator turned exploits on", () => {
+  const parse = (exploits: boolean, ...argv: string[]) => parseMsfCommand(argv, { exploits });
+  const why = (exploits: boolean, ...argv: string[]) => { const r = parse(exploits, ...argv); return r.ok ? "ALLOWED" : r.why; };
+
+  it("lets an exploit run with a payload through only with exploits on, and still refuses the forbidden families", () => {
+    // Exploits off (the default): an exploit run and its payload are refused, as before.
+    expect(why(false, "run", "exploit", "multi/http/apache_normalize_path_rce")).toContain("only a scanner");
+    expect(why(false, "run", "exploit", "multi/http/apache_normalize_path_rce", "PAYLOAD=cmd/unix/reverse_bash")).toContain("only a scanner");
+    // Exploits on: the exploit run and its payload options are read.
+    expect(parse(true, "run", "exploit", "multi/http/apache_normalize_path_rce", "PAYLOAD=cmd/unix/reverse_bash", "LHOST=10.0.0.9", "LPORT=4444", "TARGETURI=/cgi-bin")).toEqual({
+      ok: true, cmd: { kind: "target", tool: "msf_module_execute", type: "exploit", module: "multi/http/apache_normalize_path_rce",
+        options: { PAYLOAD: "cmd/unix/reverse_bash", LHOST: "10.0.0.9", LPORT: "4444", TARGETURI: "/cgi-bin" } },
+    });
+    // A check never carries a payload, even with exploits on.
+    expect(why(true, "check", "exploit", "multi/http/x", "PAYLOAD=cmd/unix/reverse_bash")).toContain("is not offered");
+    // The forbidden families and the file: refusal still hold with exploits on.
+    for (const m of ["multi/handler", "windows/browser/ms10_002_aurora", "windows/fileformat/adobe_pdf_embedded_exe"]) expect(why(true, "run", "exploit", m), m).toContain("not offered");
+    expect(why(true, "run", "exploit", "multi/http/x", "PAYLOAD=file:/x")).toContain("not a plain value");
+    // A scanner run is unchanged, and carries no payload option.
+    expect(parse(true, "run", "auxiliary", "scanner/http/http_version").ok).toBe(true);
+    expect(why(true, "run", "auxiliary", "scanner/http/http_version", "PAYLOAD=x")).toContain("is not offered");
+  });
+
+  it("sends the payload and the run's target for an exploit run, and does not add the scanner's THREADS", () => {
+    const r = parse(true, "run", "exploit", "multi/http/x", "PAYLOAD=cmd/unix/reverse_bash", "LHOST=10.0.0.9", "LPORT=4444");
+    if (!r.ok || r.cmd.kind !== "target") throw new Error("expected a target command");
+    expect(targetArgs(r.cmd, { host: "203.0.113.10", port: "443", ssl: true })).toEqual({
+      type: "exploit", name: "multi/http/x",
+      options: { PAYLOAD: "cmd/unix/reverse_bash", LHOST: "10.0.0.9", LPORT: "4444", RHOSTS: "203.0.113.10", RPORT: 443, SSL: true },
+    });
+  });
+
+  it("carries the operator's exploit setting on the grant, so a run without it cannot back an exploit run", () => {
+    clearGrants();
+    const T = { host: "203.0.113.10", port: "443", ssl: true };
+    const exploitArgv = ["run", "exploit", "multi/http/x", "PAYLOAD=cmd/unix/reverse_bash", "LHOST=10.0.0.9", "LPORT=4444"];
+    // Approved in a run WITHOUT exploits: the grant carries exploits:false, so parsing the exploit run is refused.
+    grantMsf(exploitArgv, T, false, 1_000);
+    expect(takeGrant(exploitArgv, 2_000)).toEqual({ target: T, exploits: false });
+    expect(parseMsfCommand(exploitArgv, { exploits: false }).ok).toBe(false);
+    // Approved in a run WITH exploits: the grant carries exploits:true, and the exploit run parses.
+    clearGrants();
+    grantMsf(exploitArgv, T, true, 1_000);
+    const g = peekGrant(exploitArgv, 2_000);
+    expect(g?.exploits).toBe(true);
+    expect(parseMsfCommand(exploitArgv, { exploits: g?.exploits === true }).ok).toBe(true);
   });
 });
